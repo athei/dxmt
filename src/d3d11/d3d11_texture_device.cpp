@@ -39,6 +39,7 @@ private:
   float min_lod = 0.0;
   D3DKMT_HANDLE local_kmt_ = 0;
   D3DKMT_HANDLE global_kmt_ = 0;
+  char shared_name_[54] = {};
 
   using SRVBase =
       TResourceViewBase<tag_shader_resource_view<DeviceTexture<tag_texture>>>;
@@ -151,15 +152,18 @@ public:
 
   DeviceTexture(
       const tag_texture::DESC1 *pDesc, Rc<Texture> &&u_texture, D3DKMT_HANDLE localHandle, D3DKMT_HANDLE globalHandle,
-      Rc<KeyedMutex> && keyed_mutex, MTLD3D11Device *pDevice
+      const char *sharedName, Rc<KeyedMutex> && keyed_mutex, MTLD3D11Device *pDevice
   ) :
       TResourceBase<tag_texture, IMTLMinLODClampable>(*pDesc, pDevice),
       local_kmt_(localHandle), global_kmt_(globalHandle) {
         this->texture_ = std::move(u_texture);
         this->keyed_mutex_ = std::move(keyed_mutex);
+        snprintf(shared_name_, sizeof(shared_name_), "%s", sharedName);
       }
 
   ~DeviceTexture() {
+    if (shared_name_[0])
+      WMTSharedPortRevoke(shared_name_);
     if (local_kmt_) {
       D3DKMT_DESTROYALLOCATION destroy = {};
       destroy.hDevice = this->m_parent->GetLocalD3DKMT();
@@ -417,10 +421,9 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
       ERR("DeviceTexture: Failed to get mach port for shared texture");
       return E_FAIL;
     }
-    SharedResourceData runtimeData;
-    MakeUniqueSharedName(runtimeData.mach_port_name);
-    if (!WMTBootstrapRegister(runtimeData.mach_port_name, mach_port)) {
-      ERR("DeviceTexture: Failed to register mach port for shared texture");
+    SharedResourceData runtimeData = {};
+    if (!WMTSharedPortPublish(mach_port, runtimeData.mach_port_name, sizeof(runtimeData.mach_port_name))) {
+      ERR("DeviceTexture: Failed to publish mach port for shared texture");
       return E_FAIL;
     }
     runtimeData.dimension = tag::dimension;
@@ -451,6 +454,7 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
     create.Flags.NtSecuritySharing = !!(finalDesc.MiscFlags & D3D11_RESOURCE_MISC_SHARED_NTHANDLE);
     if (D3DKMTCreateAllocation2(&create)) {
       ERR("DeviceTexture: Failed to create D3DKMT for shared texture");
+      WMTSharedPortRevoke(runtimeData.mach_port_name);
       return E_FAIL;
     }
 
@@ -458,7 +462,7 @@ HRESULT CreateDeviceTextureInternal(MTLD3D11Device *pDevice,
     initializer.wait(initializer.flushToWait());
     *ppTexture = reinterpret_cast<typename tag::COM_IMPL *>(
         ref(new DeviceTexture<tag>(&finalDesc, std::move(texture), create.hResource,
-                                   create.hGlobalShare, std::move(keyed_mutex), pDevice))
+                                   create.hGlobalShare, runtimeData.mach_port_name, std::move(keyed_mutex), pDevice))
     );
     return S_OK;
   }
@@ -517,10 +521,13 @@ ImportSharedTextureInternal(
 ) {
   WMTTextureInfo info;
   typename tag::DESC1 finalDesc;
-  if (FAILED(CreateMTLTextureDescriptor(pDevice, pDescUnchecked, &finalDesc, &info)))
+  if (FAILED(CreateMTLTextureDescriptor(pDevice, pDescUnchecked, &finalDesc, &info))) {
+    WMTMachPortDeallocate(MachPort);
     return E_INVALIDARG;
+  }
 
   auto texture = Rc<Texture>(new Texture(info, pDevice->GetMTLDevice()));
+  // the allocation takes over the send right
   auto allocation = texture->import(MachPort);
   if (!allocation)
     return E_FAIL;
@@ -584,8 +591,9 @@ ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void
   D3DKMTDestroyAllocation(&destroy);
 
   mach_port_t mach_port;
-  if (!WMTBootstrapLookUp(runtimeData.mach_port_name, &mach_port)) {
-    ERR("ImportSharedTexture: Failed to look up mach port");
+  runtimeData.mach_port_name[sizeof(runtimeData.mach_port_name) - 1] = '\0';
+  if (!WMTSharedPortOpen(runtimeData.mach_port_name, &mach_port)) {
+    ERR("ImportSharedTexture: Failed to open mach port");
     return E_INVALIDARG;
   }
 
@@ -605,6 +613,7 @@ ImportSharedTexture(MTLD3D11Device *pDevice, HANDLE hResource, REFIID riid, void
     );
   default:
     ERR("ImportSharedTexture: Unsupported resource dimension");
+    WMTMachPortDeallocate(mach_port);
     return E_INVALIDARG;
   }
 }
@@ -676,8 +685,9 @@ ImportSharedTextureFromNtHandle(MTLD3D11Device *pDevice, HANDLE hResource, REFII
   }
 
   mach_port_t mach_port;
-  if (!WMTBootstrapLookUp(runtimeData.mach_port_name, &mach_port)) {
-    ERR("ImportSharedTexture: Failed to look up mach port");
+  runtimeData.mach_port_name[sizeof(runtimeData.mach_port_name) - 1] = '\0';
+  if (!WMTSharedPortOpen(runtimeData.mach_port_name, &mach_port)) {
+    ERR("ImportSharedTexture: Failed to open mach port");
     return E_INVALIDARG;
   }
 
@@ -697,6 +707,7 @@ ImportSharedTextureFromNtHandle(MTLD3D11Device *pDevice, HANDLE hResource, REFII
     );
   default:
     ERR("ImportSharedTexture: Unsupported resource dimension");
+    WMTMachPortDeallocate(mach_port);
     return E_INVALIDARG;
   }
 }

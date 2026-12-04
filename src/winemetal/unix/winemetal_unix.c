@@ -9,8 +9,8 @@
 #import <MetalFX/MetalFX.h>
 #import <QuartzCore/QuartzCore.h>
 #include "objc/objc-runtime.h"
-#include <bootstrap.h>
 #include <mach/mach_port.h>
+#include "shared_port.h"
 #define WINEMETAL_API
 #include "../winemetal_thunks.h"
 #include "../airconv_thunks.h"
@@ -2871,34 +2871,37 @@ _MTLDevice_newSharedTexture(void *obj) {
   return STATUS_SUCCESS;
 }
 
-/* Private API to register a mach port with the bootstrap server */
-extern kern_return_t bootstrap_register2(mach_port_t bp, name_t service_name, mach_port_t sp, int flags);
+static NTSTATUS
+_WMTSharedPortPublish(void *obj) {
+  struct unixcall_bootstrap *params = obj;
+  return shared_port_publish(params->mach_port, params->name, sizeof(params->name)) ? STATUS_SUCCESS
+                                                                                    : STATUS_UNSUCCESSFUL;
+}
 
 static NTSTATUS
-_WMTBootstrapRegister(void *obj) {
+_WMTSharedPortOpen(void *obj) {
   struct unixcall_bootstrap *params = obj;
-  mach_port_t rp = params->mach_port;
-  mach_port_t bp;
-
-  if (task_get_bootstrap_port(mach_task_self(), &bp) != KERN_SUCCESS)
-    return STATUS_UNSUCCESSFUL;
-  NTSTATUS ret = bootstrap_register2(bp, params->name, rp, 0) != KERN_SUCCESS ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
-  mach_port_deallocate(mach_task_self(), bp);
+  mach_port_t port = MACH_PORT_NULL;
+  params->name[sizeof(params->name) - 1] = '\0';
+  NTSTATUS ret = shared_port_open(params->name, &port) ? STATUS_SUCCESS : STATUS_UNSUCCESSFUL;
+  params->mach_port = port;
   return ret;
 }
 
 static NTSTATUS
-_WMTBootstrapLookUp(void *obj) {
+_WMTSharedPortRevoke(void *obj) {
   struct unixcall_bootstrap *params = obj;
-  mach_port_t rp = 0;
-  mach_port_t bp;
+  params->name[sizeof(params->name) - 1] = '\0';
+  shared_port_revoke(params->name);
+  return STATUS_SUCCESS;
+}
 
-  if (task_get_bootstrap_port(mach_task_self(), &bp) != KERN_SUCCESS)
-    return STATUS_UNSUCCESSFUL;
-  NTSTATUS ret = bootstrap_look_up(bp, params->name, &rp) != KERN_SUCCESS ? STATUS_UNSUCCESSFUL : STATUS_SUCCESS;
-  mach_port_deallocate(mach_task_self(), bp);
-  params->mach_port = rp;
-  return ret;
+static NTSTATUS
+_WMTMachPortDeallocate(void *obj) {
+  struct unixcall_bootstrap *params = obj;
+  if (MACH_PORT_VALID(params->mach_port))
+    mach_port_deallocate(mach_task_self(), params->mach_port);
+  return STATUS_SUCCESS;
 }
 
 @protocol MTLDeviceSPI <MTLDevice>
@@ -3426,8 +3429,8 @@ const void *__wine_unix_call_funcs[] = {
     &_CacheWriter_set,
     &_WMTSetMetalShaderCachePath,
     &_MTLDevice_newSharedTexture,
-    &_WMTBootstrapRegister,
-    &_WMTBootstrapLookUp,
+    &_WMTSharedPortPublish,
+    &_WMTSharedPortOpen,
     &_MTLSharedEvent_createMachPort,
     &_MTLDevice_newSharedEventWithMachPort,
     &_MTLDevice_registryID,
@@ -3451,6 +3454,8 @@ const void *__wine_unix_call_funcs[] = {
     &_MTLDevice_newIndirectCommandBuffer,
     &_MTLDevice_newLibraryWithSource,
     &_MTLTexture_getBytes,
+    &_WMTSharedPortRevoke,
+    &_WMTMachPortDeallocate,
 };
 
 #ifndef DXMT_NATIVE
@@ -3576,8 +3581,8 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_CacheWriter_set,
     &_WMTSetMetalShaderCachePath,
     &_MTLDevice_newSharedTexture,
-    &_WMTBootstrapRegister,
-    &_WMTBootstrapLookUp,
+    &_WMTSharedPortPublish,
+    &_WMTSharedPortOpen,
     &_MTLSharedEvent_createMachPort,
     &_MTLDevice_newSharedEventWithMachPort,
     &_MTLDevice_registryID,
@@ -3601,5 +3606,7 @@ const void *__wine_unix_call_wow64_funcs[] = {
     &_MTLDevice_newIndirectCommandBuffer,
     &_MTLDevice_newLibraryWithSource,
     &_MTLTexture_getBytes,
+    &_WMTSharedPortRevoke,
+    &_WMTMachPortDeallocate,
 };
 #endif

@@ -6,14 +6,22 @@
 namespace dxmt {
 
 class MTLD3D11FenceImpl : public MTLD3D11DeviceChild<MTLD3D11Fence> {
+  char shared_name[54] = {};
+
 public:
-  MTLD3D11FenceImpl(MTLD3D11Device *pDevice, WMT::Reference<WMT::SharedEvent> event, D3DKMT_HANDLE handle) :
+  MTLD3D11FenceImpl(
+      MTLD3D11Device *pDevice, WMT::Reference<WMT::SharedEvent> event, D3DKMT_HANDLE handle,
+      const char *sharedName = ""
+  ) :
       MTLD3D11DeviceChild<MTLD3D11Fence>(pDevice) {
     this->event = std::move(event);
     local_kmt = handle;
+    snprintf(shared_name, sizeof(shared_name), "%s", sharedName);
   };
 
   ~MTLD3D11FenceImpl() {
+    if (shared_name[0])
+      WMTSharedPortRevoke(shared_name);
     if (local_kmt) {
       D3DKMT_DESTROYSYNCHRONIZATIONOBJECT destroy = {};
       destroy.hSyncObject = local_kmt;
@@ -93,6 +101,7 @@ CreateFence(MTLD3D11Device *pDevice, UINT64 InitialValue, D3D11_FENCE_FLAG Flags
   bool shared = !!(Flags & (D3D11_FENCE_FLAG_SHARED | D3D11_FENCE_FLAG_SHARED_CROSS_ADAPTER));
   auto event = pDevice->GetMTLDevice().newSharedEvent();
   D3DKMT_HANDLE local_kmt = 0;
+  char mach_port_name[54] = {};
   if (shared) {
     if (!(pDevice->GetLocalD3DKMT() & 0xc0000000)) {
       ERR("D3D11Fence: Invalid device handle");
@@ -114,10 +123,11 @@ CreateFence(MTLD3D11Device *pDevice, UINT64 InitialValue, D3D11_FENCE_FLAG Flags
       ERR("D3D11Fence: Failed to create mach port for shared fence");
       return E_FAIL;
     }
-    char mach_port_name[54];
-    MakeUniqueSharedName(mach_port_name);
-    if (!WMTBootstrapRegister(mach_port_name, mach_port)) {
-      ERR("D3D11Fence: Failed to register mach port for shared fence");
+    bool published = WMTSharedPortPublish(mach_port, mach_port_name, sizeof(mach_port_name));
+    // the broker holds its own send right
+    WMTMachPortDeallocate(mach_port);
+    if (!published) {
+      ERR("D3D11Fence: Failed to publish mach port for shared fence");
       return E_FAIL;
     }
     D3DKMT_ESCAPE escape = {};
@@ -127,11 +137,12 @@ CreateFence(MTLD3D11Device *pDevice, UINT64 InitialValue, D3D11_FENCE_FLAG Flags
     escape.hContext = local_kmt;
     if (!D3DKMTEscape(&escape)) {
       ERR("D3D11Fence: Failed to escape mach port for shared fence");
+      WMTSharedPortRevoke(mach_port_name);
       return E_FAIL;
     }
   }
   event.signalValue(InitialValue);
-  auto fence = Com(new MTLD3D11FenceImpl(pDevice, std::move(event), local_kmt));
+  auto fence = Com(new MTLD3D11FenceImpl(pDevice, std::move(event), local_kmt, mach_port_name));
   return fence->QueryInterface(riid, ppFence);
 }
 
@@ -176,15 +187,15 @@ OpenSharedFence(MTLD3D11Device *pDevice, HANDLE hResource,
   }
 
   mach_port_t mach_port;
-  if (!WMTBootstrapLookUp(mach_port_name, &mach_port)) {
-    ERR("ImportSharedTexture: Failed to look up mach port");
+  mach_port_name[sizeof(mach_port_name) - 1] = '\0';
+  if (!WMTSharedPortOpen(mach_port_name, &mach_port)) {
+    ERR("OpenSharedFence: Failed to open mach port");
     return E_INVALIDARG;
   }
 
-  auto fence = Com(new MTLD3D11FenceImpl(
-      pDevice,
-      pDevice->GetMTLDevice().newSharedEventWithMachPort(mach_port),
-      open.hSyncObject));
+  auto event = pDevice->GetMTLDevice().newSharedEventWithMachPort(mach_port);
+  WMTMachPortDeallocate(mach_port);
+  auto fence = Com(new MTLD3D11FenceImpl(pDevice, std::move(event), open.hSyncObject));
   return fence->QueryInterface(riid, ppFence);
 }
 

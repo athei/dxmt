@@ -1992,9 +1992,17 @@ WINEMETAL_API bool WMTSetMetalShaderCachePath(const char *path);
 
 WINEMETAL_API obj_handle_t MTLDevice_newSharedTexture(obj_handle_t device, struct WMTTextureInfo *info);
 
-WINEMETAL_API bool WMTBootstrapRegister(const char *name, mach_port_t mach_port);
+/* Publishes a send right to `mach_port` through this process's broker and
+   writes the resource's name; the caller keeps its own right. */
+WINEMETAL_API bool WMTSharedPortPublish(mach_port_t mach_port, char *name, uint32_t name_size);
 
-WINEMETAL_API bool WMTBootstrapLookUp(const char *name, mach_port_t *mach_port);
+/* Gets a send right to a published resource; the caller owns it. */
+WINEMETAL_API bool WMTSharedPortOpen(const char *name, mach_port_t *mach_port);
+
+/* Withdraws a resource this process published. */
+WINEMETAL_API void WMTSharedPortRevoke(const char *name);
+
+WINEMETAL_API void WMTMachPortDeallocate(mach_port_t mach_port);
 
 WINEMETAL_API mach_port_t MTLSharedEvent_createMachPort(obj_handle_t event);
 
