@@ -30,10 +30,22 @@ airconv_lib_darwin = static_library('airconv', airconv_src,
   native              : dxmt_crossbuild
 )
 
+# airconv_salt.h, the hash of airconv's sources and LLVM that the shader cache
+# keys its table on (airconv_salt.py). It runs on every build, since a file
+# that one of the hashed directories gains is not an input meson knows of,
+# and rewrites the header only when the hash changes.
+airconv_salt_header = custom_target('airconv_salt',
+  output             : 'airconv_salt.h',
+  command            : [ import('python').find_installation(), files('../airconv_salt.py'), '@OUTPUT@',
+                         meson.project_source_root(), join_paths(native_llvm_path, 'include') ],
+  build_always_stale : true,
+)
+
 airconv_dep_darwin = declare_dependency(
   link_with           : [ airconv_lib_darwin ],
-  include_directories : [ dxmt_include_path, include_directories('..') ],
-  link_args           : [ llvm_ld_flags_darwin, llvm_deps ] # meh
+  include_directories : [ dxmt_include_path, include_directories('..', '.') ],
+  link_args           : [ llvm_ld_flags_darwin, llvm_deps ], # meh
+  sources             : [ airconv_salt_header ],
 )
 
 executable('airconv', airconv_src + airconv_cli_src,

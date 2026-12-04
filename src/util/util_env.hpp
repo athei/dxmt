@@ -21,6 +21,14 @@ constexpr char PlatformDirSlash = '/';
 #endif
 
 /**
+ * \brief Directory of the caches, relative to the user's cache directory
+ *
+ * Mach9's own, apart from the dxmt directory of other DXMT builds. The
+ * caches of an executable go into a subdirectory named after it.
+ */
+constexpr const char *CacheDir = "app.mach9/dxmt/";
+
+/**
  * \brief Checks whether the host platform is 32-bit
  */
 constexpr bool is32BitHostPlatform() { return sizeof(void *) == 4; }

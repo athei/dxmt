@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #include "sqlite3.h"
+#include "airconv_salt.h"
 #define WINEMETAL_API
 #include "../winemetal_thunks.h"
 
@@ -39,6 +40,15 @@ resolve_cache_dir(NSString *path, bool path_is_file) {
   return path;
 }
 
+/* The table of a cache version: besides the version the caller passes
+   (AIRCONV_VERSION), it carries AIRCONV_SALT, the hash of the sources of the
+   airconv linked in here, which generated what the table holds. A table that
+   another airconv wrote under the same version is then never read. */
+static inline NSString *
+cache_table_name(uint64_t version) {
+  return [NSString stringWithFormat:@"cache_%llu_%s", version, AIRCONV_SALT];
+}
+
 @implementation CacheReader
 
 - (instancetype)initWithPath:(NSString *)path version:(uint64_t)version {
@@ -48,7 +58,7 @@ resolve_cache_dir(NSString *path, bool path_is_file) {
       NSLog(@"[CacheReader] Failed to resolve cache path");
       return nil;
     }
-    NSString *tableName = [NSString stringWithFormat:@"cache_%llu", version];
+    NSString *tableName = cache_table_name(version);
     if (sqlite3_open_v2([dbPath fileSystemRepresentation], &_db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, NULL) !=
         SQLITE_OK) {
       NSLog(@"[CacheReader] Failed to open DB: %s", sqlite3_errmsg(_db));
@@ -128,7 +138,7 @@ resolve_cache_dir(NSString *path, bool path_is_file) {
     sqlite3_exec(_db, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
     sqlite3_exec(_db, "PRAGMA synchronous=NORMAL;", NULL, NULL, NULL);
 
-    NSString *tableName = [NSString stringWithFormat:@"cache_%llu", version];
+    NSString *tableName = cache_table_name(version);
     NSString *sqlCreate = [NSString stringWithFormat:@"CREATE TABLE IF NOT EXISTS %@ ("
                                                       "key BLOB PRIMARY KEY, "
                                                       "value BLOB NOT NULL);",

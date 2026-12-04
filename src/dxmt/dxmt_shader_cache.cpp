@@ -26,7 +26,7 @@ ShaderCache::ShaderCache(WMTMetalVersion metal_version) {
     if (!path.ends_with('/'))
       path += "/";
   } else {
-    path = str::format("dxmt/", env::getExeName(), "/");
+    path = str::format(env::CacheDir, env::getExeName(), "/");
   }
   path += str::format("shaders_", (unsigned int)metal_version, ".db");
   scache_writer_ = WMT::CacheWriter::alloc_init(path.c_str(), kDXMTShaderCacheVersion);
