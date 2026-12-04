@@ -1060,17 +1060,19 @@ MTLDevice_newSharedTexture(obj_handle_t device, struct WMTTextureInfo *info) {
 }
 
 WINEMETAL_API bool
-WMTBootstrapRegister(const char *name, mach_port_t mach_port) {
+WMTSharedPortPublish(mach_port_t mach_port, char *name, uint32_t name_size) {
   struct unixcall_bootstrap params;
-  strncpy(params.name, name, sizeof(params.name) - 1);
-  params.name[sizeof(params.name) - 1] = '\0';
+  memset(params.name, 0, sizeof(params.name));
   params.mach_port = mach_port;
   NTSTATUS ret = WINE_UNIX_CALL(121, &params);
-  return !ret;
+  if (ret || !name_size || strlen(params.name) >= name_size)
+    return false;
+  strcpy(name, params.name);
+  return true;
 }
 
 WINEMETAL_API bool
-WMTBootstrapLookUp(const char *name, mach_port_t *mach_port) {
+WMTSharedPortOpen(const char *name, mach_port_t *mach_port) {
   struct unixcall_bootstrap params;
   strncpy(params.name, name, sizeof(params.name) - 1);
   params.name[sizeof(params.name) - 1] = '\0';
@@ -1330,4 +1332,21 @@ MTLTexture_getBytes(
   params.bytes_per_row = bytes_per_row;
   params.bytes_per_image = bytes_per_image;
   UNIX_CALL(145, &params);
+}
+
+WINEMETAL_API void
+WMTSharedPortRevoke(const char *name) {
+  struct unixcall_bootstrap params;
+  strncpy(params.name, name, sizeof(params.name) - 1);
+  params.name[sizeof(params.name) - 1] = '\0';
+  params.mach_port = 0;
+  UNIX_CALL(146, &params);
+}
+
+WINEMETAL_API void
+WMTMachPortDeallocate(mach_port_t mach_port) {
+  struct unixcall_bootstrap params;
+  params.name[0] = '\0';
+  params.mach_port = mach_port;
+  UNIX_CALL(147, &params);
 }
