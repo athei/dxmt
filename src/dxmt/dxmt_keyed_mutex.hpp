@@ -59,6 +59,8 @@ private:
   std::atomic_bool owned_ = false;
   uint64_t fence_value_ = 0;
   WMT::Reference<WMT::SharedEvent> event_;
+  // set on the keyed mutex this process created and published
+  char shared_name_[54] = {};
 };
 
 } // namespace dxmt

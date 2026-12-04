@@ -18,7 +18,7 @@
 
 #include "dxmt_keyed_mutex.hpp"
 #include "log/log.hpp"
-#include <random>
+#include <cstring>
 
 namespace dxmt {
 
@@ -36,6 +36,8 @@ KeyedMutex::decRef() {
 #ifdef _WIN32
 
 KeyedMutex::~KeyedMutex() {
+  if (shared_name_[0])
+    WMTSharedPortRevoke(shared_name_);
   if (local_kmt_) {
     D3DKMT_DESTROYKEYEDMUTEX destroy = {};
     destroy.hKeyedMutex = local_kmt_;
@@ -44,21 +46,6 @@ KeyedMutex::~KeyedMutex() {
   }
   global_kmt_ = {};
 };
-
-void
-makeUniqueName(char (&out)[54]) {
-  std::random_device rd;
-  std::mt19937_64 gen(rd());
-  std::uniform_int_distribution<uint64_t> dis;
-
-  uint64_t r1 = dis(gen);
-  uint64_t r2 = dis(gen);
-
-  std::snprintf(
-      out, 54, "DXMT_shared_resource_%016llx%016llx", static_cast<unsigned long long>(r1),
-      static_cast<unsigned long long>(r2)
-  );
-}
 
 Rc<KeyedMutex>
 KeyedMutex::create(WMT::Device device) {
@@ -73,10 +60,12 @@ KeyedMutex::create(WMT::Device device) {
     ERR("KeyedMutex: Failed to create mach port.");
     return {};
   }
-  char mach_port_name[54];
-  makeUniqueName(mach_port_name);
-  if (!WMTBootstrapRegister(mach_port_name, mach_port)) {
-    ERR("KeyedMutex: Failed to register mach port.");
+  char mach_port_name[54] = {};
+  bool published = WMTSharedPortPublish(mach_port, mach_port_name, sizeof(mach_port_name));
+  // the broker holds its own send right
+  WMTMachPortDeallocate(mach_port);
+  if (!published) {
+    ERR("KeyedMutex: Failed to publish mach port.");
     return {};
   }
   create.pPrivateRuntimeData = mach_port_name;
@@ -84,6 +73,7 @@ KeyedMutex::create(WMT::Device device) {
 
   if (D3DKMTCreateKeyedMutex2(&create)) {
     ERR("KeyedMutex: Failed to create keyed mutex.");
+    WMTSharedPortRevoke(mach_port_name);
     return {};
   }
 
@@ -91,6 +81,7 @@ KeyedMutex::create(WMT::Device device) {
   ret->global_kmt_ = create.hSharedHandle;
   ret->local_kmt_ = create.hKeyedMutex;
   ret->event_ = std::move(event);
+  memcpy(ret->shared_name_, mach_port_name, sizeof(mach_port_name));
 
   return ret;
 }
@@ -109,8 +100,9 @@ KeyedMutex::import(WMT::Device device, D3DKMT_HANDLE global_kmt) {
   }
 
   mach_port_t mach_port;
-  if (!WMTBootstrapLookUp(mach_port_name, &mach_port)) {
-    ERR("KeyedMutex: Failed to lookup mach port.");
+  mach_port_name[sizeof(mach_port_name) - 1] = '\0';
+  if (!WMTSharedPortOpen(mach_port_name, &mach_port)) {
+    ERR("KeyedMutex: Failed to open mach port.");
     return {};
   }
 
@@ -118,6 +110,7 @@ KeyedMutex::import(WMT::Device device, D3DKMT_HANDLE global_kmt) {
   ret->global_kmt_ = global_kmt;
   ret->local_kmt_ = open.hKeyedMutex;
   ret->event_ = device.newSharedEventWithMachPort(mach_port);
+  WMTMachPortDeallocate(mach_port);
   return ret;
 }
 
