@@ -819,6 +819,10 @@ MTLD3D10Device::CreateTexture2D(
   if (pDesc == nullptr)
     return E_INVALIDARG;
 
+  // D3D10 never implemented keyed mutexes: Windows refuses the flag
+  if (pDesc->MiscFlags & D3D10_RESOURCE_MISC_SHARED_KEYEDMUTEX)
+    return E_INVALIDARG;
+
   D3D11_TEXTURE2D_DESC d3d11_desc;
   d3d11_desc.Width = pDesc->Width;
   d3d11_desc.Height = pDesc->Height;
