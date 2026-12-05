@@ -267,7 +267,7 @@ UnassociateWindows(const void *pFactory) {
 
 } // namespace
 
-class MTLDXGIFactory : public MTLDXGIObject<IDXGIFactory6> {
+class MTLDXGIFactory : public MTLDXGIObject<IDXGIFactory7> {
 
   /* aggregated, like MTLDXGIResource */
   class FactoryPrivate : public IMTLDXGIFactoryPrivate {
@@ -304,7 +304,8 @@ public:
         riid == __uuidof(IDXGIFactory) || riid == __uuidof(IDXGIFactory1) ||
         riid == __uuidof(IDXGIFactory2) || riid == __uuidof(IDXGIFactory2) ||
         riid == __uuidof(IDXGIFactory3) || riid == __uuidof(IDXGIFactory4) ||
-        riid == __uuidof(IDXGIFactory5) || riid == __uuidof(IDXGIFactory6)) {
+        riid == __uuidof(IDXGIFactory5) || riid == __uuidof(IDXGIFactory6) ||
+        riid == __uuidof(IDXGIFactory7)) {
       *ppvObject = ref(this);
       return S_OK;
     }
@@ -635,6 +636,18 @@ public:
     if (FAILED(hr))
       return hr;
     return adapter->QueryInterface(riid, ppvAdapter);
+  };
+
+  HRESULT STDMETHODCALLTYPE
+  RegisterAdaptersChangedEvent(HANDLE hEvent, DWORD *pdwCookie) override {
+    ERR("Not implemented");
+    return E_NOTIMPL;
+  };
+
+  HRESULT STDMETHODCALLTYPE
+  UnregisterAdaptersChangedEvent(DWORD dwCookie) override {
+    ERR("Not implemented");
+    return E_NOTIMPL;
   };
 
 private:
