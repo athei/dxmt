@@ -819,6 +819,13 @@ MTLD3D10Device::CreateTexture2D(
   if (pDesc == nullptr)
     return E_INVALIDARG;
 
+  // On the feature level 10_0 device of D3D10CreateDevice(), Windows refuses
+  // a keyed mutex shader resource texture and creates a render target;
+  // Microsoft documents the flag for D3D10.1 devices without such a limit
+  if ((pDesc->MiscFlags & D3D10_RESOURCE_MISC_SHARED_KEYEDMUTEX) && !(pDesc->BindFlags & D3D10_BIND_RENDER_TARGET) &&
+      d3d11_device_->GetFeatureLevel() == D3D_FEATURE_LEVEL_10_0)
+    return E_INVALIDARG;
+
   D3D11_TEXTURE2D_DESC d3d11_desc;
   d3d11_desc.Width = pDesc->Width;
   d3d11_desc.Height = pDesc->Height;
