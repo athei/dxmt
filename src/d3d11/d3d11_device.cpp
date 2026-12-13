@@ -231,6 +231,11 @@ public:
         ))
       return E_INVALIDARG;
 
+    // Windows refuses a keyed mutex on a default buffer that the CPU can map
+    if ((pDesc->MiscFlags & D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX) && pDesc->Usage == D3D11_USAGE_DEFAULT &&
+        pDesc->CPUAccessFlags)
+      return E_INVALIDARG;
+
     // Raw views are shader resource or unordered access views of buffers
     // that are not structured; structures are whole dwords;
     // constant buffers are whole 16 byte constants
