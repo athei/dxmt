@@ -17,6 +17,11 @@ static void InitializeVendorExtensionNV() {
 #ifdef __i386__
   return;
 #endif
+  /* Without the extension the keys stay as they are: another process in the
+   * prefix may have the extension and a game in it may load nvngx.dll through
+   * FullPath at any time. nvngx.dll refuses to load in this process anyway. */
+  if (env::getEnvVar("DXMT_ENABLE_NVEXT") != "1")
+    return;
   HKEY key1 = nullptr, key2 = nullptr, key3 = nullptr;
   auto name1 = L"{41FCC608-8496-4DEF-B43E-7D9BD675A6FF}";
   auto name2 = L"FullPath";
@@ -32,11 +37,7 @@ static void InitializeVendorExtensionNV() {
                       nullptr, 0, KEY_ALL_ACCESS, nullptr, &key3, nullptr)) {
     goto cleanup;
   }
-  if (env::getEnvVar("DXMT_ENABLE_NVEXT") != "1") {
-    RegDeleteValueW(key1, name1);
-    RegDeleteValueW(key2, name1);
-    RegDeleteValueW(key3, name2);
-  } else {
+  {
     DWORD _1 = 1;
     RegSetValueExW(key1, name1, 0, REG_DWORD, (const BYTE *)&_1, sizeof(_1));
     RegSetValueExW(key2, name1, 0, REG_DWORD, (const BYTE *)&_1, sizeof(_1));
