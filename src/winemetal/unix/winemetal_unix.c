@@ -1683,9 +1683,29 @@ struct macdrv_functions_t {
   void (*on_main_thread)(dispatch_block_t b);
 };
 
+/* Wine's winemac shows the picture of a window whose toplevel another process
+   owns, or of a window of another process, through a layer that the
+   toplevel's process hosts, as for OpenGL and Vulkan. It hands that layer out
+   for such a window only; without the export or for any other window, the
+   view goes into the window through macdrv_functions. */
+typedef CAMetalLayer *(*create_remote_metal_layer_fn)(HWND hwnd, void **swapchain);
+typedef void (*release_remote_metal_layer_fn)(void *swapchain);
+
 static NTSTATUS
 _CreateMetalViewFromHWND(void *obj) {
   struct unixcall_create_metal_view_from_hwnd *params = obj;
+
+  create_remote_metal_layer_fn pfn_create_remote_metal_layer =
+      dlsym(RTLD_DEFAULT, "macdrv_create_remote_metal_layer");
+  if (pfn_create_remote_metal_layer) {
+    void *swapchain = NULL;
+    CAMetalLayer *layer = pfn_create_remote_metal_layer((HWND)params->hwnd, &swapchain);
+    if (layer) {
+      params->ret_view = (obj_handle_t)swapchain;
+      params->ret_layer = (obj_handle_t)layer;
+      return STATUS_SUCCESS;
+    }
+  }
 
   struct macdrv_win_data *(*pfn_get_win_data)(HWND hwnd) = NULL;
   void (*pfn_release_win_data)(struct macdrv_win_data *data) = NULL;
@@ -1708,6 +1728,8 @@ _CreateMetalViewFromHWND(void *obj) {
   if (pfn_get_win_data && pfn_release_win_data && pfn_macdrv_view_create_metal_view &&
       pfn_macdrv_view_get_metal_layer) {
     struct macdrv_win_data *win_data = pfn_get_win_data((HWND)params->hwnd);
+    if (!win_data)
+      return STATUS_SUCCESS;
     macdrv_metal_view view =
         pfn_macdrv_view_create_metal_view(win_data->client_cocoa_view, (macdrv_metal_device)params->device);
     params->ret_view = (obj_handle_t)view;
@@ -1723,6 +1745,16 @@ _CreateMetalViewFromHWND(void *obj) {
 static NTSTATUS
 _ReleaseMetalView(void *obj) {
   struct unixcall_generic_obj_noret *params = obj;
+
+  /* a view of macdrv_view_create_metal_view, or the swapchain that holds a
+     remote layer */
+  if (params->handle && ![(id)params->handle isKindOfClass:NSView.class]) {
+    release_remote_metal_layer_fn pfn_release_remote_metal_layer =
+        dlsym(RTLD_DEFAULT, "macdrv_release_remote_metal_layer");
+    if (pfn_release_remote_metal_layer)
+      pfn_release_remote_metal_layer((void *)params->handle);
+    return STATUS_SUCCESS;
+  }
 
   void (*pfn_macdrv_view_release_metal_view)(macdrv_metal_view v) = NULL;
 
