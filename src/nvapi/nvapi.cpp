@@ -914,4 +914,17 @@ extern "C" __cdecl void *nvapi_QueryInterface(NvU32 id) {
   return nullptr;
 }
 
+/* Without the NVIDIA extension the adapter is Apple's, and a game must find
+ * no NVAPI at all, as on Windows without an NVIDIA driver: several entry
+ * points would answer NVAPI_OK for any adapter. */
+extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason,
+                               LPVOID reserved) {
+  if (reason != DLL_PROCESS_ATTACH)
+    return TRUE;
+
+  DisableThreadLibraryCalls(instance);
+
+  return SUCCEEDED(DXGIGetDebugInterface1(0, DXMT_NVEXT_GUID, nullptr));
+}
+
 }; // namespace dxmt
