@@ -320,7 +320,11 @@ public:
 
     OBJECT_ATTRIBUTES attr = {};
     attr.Length = sizeof(attr);
-    attr.SecurityDescriptor = const_cast<SECURITY_ATTRIBUTES*>(Attributes);
+    if (Attributes) {
+      attr.SecurityDescriptor = Attributes->lpSecurityDescriptor;
+      if (Attributes->bInheritHandle)
+        attr.Attributes |= OBJ_INHERIT;
+    }
 
     WCHAR buffer[MAX_PATH];
     UNICODE_STRING name_str;
@@ -335,7 +339,7 @@ public:
       name_str.Buffer = buffer;
 
       attr.ObjectName = &name_str;
-      attr.Attributes = OBJ_CASE_INSENSITIVE;
+      attr.Attributes |= OBJ_CASE_INSENSITIVE;
     }
 
     if (D3DKMTShareObjects(1, &local_kmt_, &attr, Access, pNTHandle)) {
