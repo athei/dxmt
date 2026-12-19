@@ -13,6 +13,40 @@ VendorExtension g_extension_enabled = VendorExtension::None;
 #ifdef _WIN32
 std::once_flag nvext_init;
 
+/* With the extension the adapter reports NVIDIA's vendor ID, and a game
+ * compares the DriverVersion of the display adapter's class key with its
+ * minimum for NVIDIA's driver, converted to NVIDIA's numbering only when
+ * ProviderName says NVIDIA. Wine writes the version of Apple's GPU and no
+ * ProviderName there. Our Wine's win32u writes these values itself each time
+ * a process that compatdb.so gives nvext rebuilds its display devices; this
+ * covers the key as the process found it, built before dxgi.dll loaded. */
+static void SetNvidiaDriverValues() {
+  static const WCHAR version[] = L"35.0.15.6094"; /* Wine's for an NVIDIA GPU */
+  static const WCHAR provider[] = L"NVIDIA";
+  HKEY klass, adapter;
+  WCHAR name[256];
+
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE,
+                    L"SYSTEM\\CurrentControlSet\\Control\\Class\\"
+                    L"{4d36e968-e325-11ce-bfc1-08002be10318}",
+                    0, KEY_ENUMERATE_SUB_KEYS, &klass))
+    return;
+  for (DWORD i = 0;; i++) {
+    DWORD size = ARRAYSIZE(name);
+    if (RegEnumKeyExW(klass, i, name, &size, nullptr, nullptr, nullptr,
+                      nullptr))
+      break;
+    if (RegOpenKeyExW(klass, name, 0, KEY_SET_VALUE, &adapter))
+      continue;
+    RegSetValueExW(adapter, L"DriverVersion", 0, REG_SZ, (const BYTE *)version,
+                   sizeof(version));
+    RegSetValueExW(adapter, L"ProviderName", 0, REG_SZ, (const BYTE *)provider,
+                   sizeof(provider));
+    RegCloseKey(adapter);
+  }
+  RegCloseKey(klass);
+}
+
 static void InitializeVendorExtensionNV() {
 #ifdef __i386__
   return;
@@ -42,6 +76,7 @@ static void InitializeVendorExtensionNV() {
     RegSetValueExW(key1, name1, 0, REG_DWORD, (const BYTE *)&_1, sizeof(_1));
     RegSetValueExW(key2, name1, 0, REG_DWORD, (const BYTE *)&_1, sizeof(_1));
     RegSetValueExW(key3, name2, 0, REG_SZ, (const BYTE *)value3, sizeof(value3));
+    SetNvidiaDriverValues();
     Logger::info("Vendor extension enabled: NVEXT");
     g_extension_enabled = VendorExtension::Nvidia;
   }
