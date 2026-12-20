@@ -1530,6 +1530,9 @@ public:
   }
 
   ~MTLD3D11DXGIDevice() {
+    // released resources go while the device is whole; from now on a
+    // resource goes at its last release
+    d3d11_device_.deferred_destruction->Destroy(true);
     if (local_kmt_) {
       D3DKMT_DESTROYDEVICE destroy = {};
       destroy.hDevice = local_kmt_;
@@ -1748,6 +1751,32 @@ private:
   CommandQueue &cmd_queue_;
   MTLD3D11DeviceImpl d3d11_device_;
 };
+
+bool
+DeferredDestruction::Defer(D3D11ResourceCommon *pResource) {
+  std::lock_guard<dxmt::mutex> lock(mutex_);
+  if (closed_)
+    return false;
+  deferred_.push_back(pResource);
+  pending_.store(true, std::memory_order_release);
+  return true;
+}
+
+void
+DeferredDestruction::Destroy(bool Close) {
+  if (!Close && !pending_.load(std::memory_order_acquire))
+    return;
+  std::vector<D3D11ResourceCommon *> deferred;
+  {
+    std::lock_guard<dxmt::mutex> lock(mutex_);
+    closed_ |= Close;
+    pending_.store(false, std::memory_order_relaxed);
+    deferred.swap(deferred_);
+  }
+  // outside the lock: a destructor can release another resource
+  for (auto resource : deferred)
+    resource->ReleasePrivate();
+}
 
 Com<IMTLDXGIDevice> CreateD3D11Device(std::unique_ptr<Device> &&device,
                                       IMTLDXGIAdapter *adapter,

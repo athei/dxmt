@@ -223,7 +223,8 @@ public:
       dxgi_resource(this),
       keyed_mutex(this, device->GetImmediateContextPrivate()),
       d3d10(reinterpret_cast<tag::COM *>(this), device->GetImmediateContextPrivate()),
-      dxgi_surface(this) {
+      dxgi_surface(this),
+      deferred_destruction_(device->deferred_destruction) {
     this->bind_flags_ = desc.BindFlags;
     this->usage_ = desc.Usage;
     this->cpu_access_flags_ = desc.CPUAccessFlags;
@@ -297,6 +298,26 @@ public:
     }
 
     return E_NOINTERFACE;
+  }
+
+  /* The reference that would destroy the resource gives it to the device's
+     list instead, which the immediate context empties when it next commits
+     (DeferredDestruction): a call on it until then finds it whole, as on
+     Windows. The resource holds the list itself, not the device, so a
+     release after the device has gone destroys it at once. */
+  void
+  ReleasePrivate() final {
+    if (likely(--this->m_refPrivate))
+      return;
+    if (!destruction_deferred_) {
+      destruction_deferred_ = true;
+      this->m_refPrivate = 1;
+      if (deferred_destruction_->Defer(this))
+        return;
+      this->m_refPrivate = 0;
+    }
+    this->m_refPrivate += 0x80000000;
+    delete this;
   }
 
   void STDMETHODCALLTYPE GetDesc(void *pDesc) final {
@@ -384,6 +405,8 @@ protected:
   MTLDXGIKeyedMutex<TResourceBase<tag, Base...>, IMTLD3D11DeviceContext> keyed_mutex;
   tag::D3D10_IMPL d3d10;
   D3D11DXGISurface dxgi_surface;
+  Rc<DeferredDestruction> deferred_destruction_;
+  bool destruction_deferred_ = false;
 };
 
 template <typename RESOURCE_IMPL_ = ID3D11Resource,
