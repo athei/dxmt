@@ -84,6 +84,11 @@ private:
   uint64_t next_offset = 0;
 };
 
+/**
+ * The encoding thread calls begin() and end(), the finish thread issue(), and
+ * the thread of the application getValue(). A query is begun once: another
+ * Begin() takes a new one, so an issue() still running never meets it.
+ */
 class VisibilityResultQuery {
 public:
   void
@@ -101,40 +106,41 @@ public:
     accumulated_value_ = 0;
     seq_id_begin = seqId;
     occlusion_counter_begin = offset;
-    seq_id_end = ~0uLL;
+    seq_id_end.store(~0uLL, std::memory_order_relaxed);
     occlusion_counter_end = ~0uLL;
   }
 
   void
   end(uint64_t seqId, unsigned offset) {
-    seq_id_end = seqId;
+    seq_id_end.store(seqId, std::memory_order_relaxed);
     occlusion_counter_end = offset;
-    if (seq_id_begin == seq_id_end && occlusion_counter_begin == occlusion_counter_end) {
-      seq_id_issued = seq_id_end;
+    if (seq_id_begin == seqId && occlusion_counter_begin == occlusion_counter_end) {
+      seq_id_issued.store(seqId, std::memory_order_release);
     }
   }
 
   uint64_t queryEndAt() {
-    return seq_id_end;
+    return seq_id_end.load(std::memory_order_relaxed);
   };
 
   void
   issue(uint64_t seqId, uint64_t const *readbackBuffer, unsigned numResults) {
     assert(seqId >= seq_id_begin);
-    assert(seqId <= seq_id_end);
+    const uint64_t last_seq_id = queryEndAt();
+    assert(seqId <= last_seq_id);
     uint64_t const *start = seqId == seq_id_begin ? readbackBuffer + occlusion_counter_begin : readbackBuffer;
-    uint64_t const *end = seqId == seq_id_end ? readbackBuffer + occlusion_counter_end : readbackBuffer + numResults;
+    uint64_t const *end = seqId == last_seq_id ? readbackBuffer + occlusion_counter_end : readbackBuffer + numResults;
     assert(start <= end);
     while (start != end) {
       accumulated_value_ += *start;
       start++;
     }
-    seq_id_issued = seqId;
+    seq_id_issued.store(seqId, std::memory_order_release);
   }
 
   bool
   getValue(uint64_t *value) {
-    if (seq_id_end <= seq_id_issued) {
+    if (queryEndAt() <= seq_id_issued.load(std::memory_order_acquire)) {
       *value = accumulated_value_;
       return true;
     }
@@ -146,18 +152,20 @@ public:
     accumulated_value_ = 0;
     seq_id_begin = ~0uLL;
     occlusion_counter_begin = ~0uLL;
-    seq_id_end = ~0uLL;
+    seq_id_end.store(~0uLL, std::memory_order_relaxed);
     occlusion_counter_end = ~0uLL;
-    seq_id_issued = 0;
+    seq_id_issued.store(0, std::memory_order_relaxed);
   };
 
 private:
   uint64_t accumulated_value_ = 0;
   uint64_t seq_id_begin = ~0uLL;
   uint64_t occlusion_counter_begin = ~0uLL;
-  uint64_t seq_id_end = ~0uLL;
+  std::atomic<uint64_t> seq_id_end = ~0uLL;
   uint64_t occlusion_counter_end = ~0uLL;
-  uint64_t seq_id_issued = 0;
+  // Stored after accumulated_value_, with release: who loads the last chunk's
+  // id with acquire has the whole count
+  std::atomic<uint64_t> seq_id_issued = 0;
   std::atomic<uint32_t> refcount_ = {0u};
 };
 
@@ -214,20 +222,22 @@ public:
 
   bool
   getValue(uint64_t *value) {
-    if (cached_value_ == ~0ull)
+    const uint64_t cached = cached_value_.load(std::memory_order_relaxed);
+    if (cached == ~0ull)
       return false;
 
-    *value = cached_value_;
+    *value = cached;
     return true;
   }
 
   void
   issue(uint64_t sampled_data) {
-    cached_value_ = sampled_data;
+    cached_value_.store(sampled_data, std::memory_order_relaxed);
   }
 
 private:
-  uint64_t cached_value_ = ~0ull;
+  // Atomic, since a 32-bit build stores and loads a plain one in two halves
+  std::atomic<uint64_t> cached_value_ = ~0ull;
   std::atomic<uint32_t> refcount_ = {0u};
 };
 
