@@ -147,7 +147,7 @@ public:
   ) :
       TResourceBase<tag_texture, IMTLMinLODClampable>(*pDesc, pDevice) {
         this->texture_ = std::move(u_texture);
-        this->keyed_mutex_ = std::move(keyed_mutex);
+        SetKeyedMutex(std::move(keyed_mutex), pDevice);
       }
 
   DeviceTexture(
@@ -157,9 +157,17 @@ public:
       TResourceBase<tag_texture, IMTLMinLODClampable>(*pDesc, pDevice),
       local_kmt_(localHandle), global_kmt_(globalHandle) {
         this->texture_ = std::move(u_texture);
-        this->keyed_mutex_ = std::move(keyed_mutex);
+        SetKeyedMutex(std::move(keyed_mutex), pDevice);
         snprintf(shared_name_, sizeof(shared_name_), "%s", sharedName);
       }
+
+  /* Of a shared texture, null without one */
+  void SetKeyedMutex(Rc<KeyedMutex> &&keyed_mutex, MTLD3D11Device *pDevice) {
+    this->keyed_mutex_ = std::move(keyed_mutex);
+    this->shared_unkeyed_ = !this->keyed_mutex_;
+    if (this->shared_unkeyed_)
+      pDevice->shares_unkeyed.store(true, std::memory_order_relaxed);
+  }
 
   ~DeviceTexture() {
     if (shared_name_[0])

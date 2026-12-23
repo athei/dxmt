@@ -13,6 +13,8 @@ struct ContextInternalState {
   using device_mutex_t = d3d11_device_mutex;
   CommandQueue &cmd_queue;
   bool has_dirty_op_since_last_event = false;
+  // The chunk of the last write of a texture with shared_unkeyed_
+  uint64_t shared_write_seq_id = 0;
 };
 
 
@@ -63,6 +65,12 @@ template <>
 void
 ImmediateContextBase::UseCopySource(Rc<StagingResource> &staging) {
   staging->useCopySource(ctx_state.cmd_queue.CurrentSeqId());
+}
+
+template <>
+void
+ImmediateContextBase::NoteSharedWrite() {
+  ctx_state.shared_write_seq_id = ctx_state.cmd_queue.CurrentSeqId();
 }
 
 template <>
@@ -298,7 +306,7 @@ public:
         // even it's in a while loop
         // only the first flush will have effect
         // and the following calls are essentially no-op
-        Flush();
+        Submit();
         TRACE("staging map block");
         auto& statistics = cmd_queue.CurrentFrameStatistics();
         auto t0 = clock::now();
@@ -517,7 +525,7 @@ public:
     }
     if (hr == S_FALSE && (GetDataFlags & D3D11_ASYNC_GETDATA_DONOTFLUSH) == 0) {
       cmd_queue.CurrentFrameStatistics().event_stall++;
-      Flush();
+      Submit();
     }
     return hr;
   }
@@ -531,6 +539,52 @@ public:
   void
   STDMETHODCALLTYPE
   Flush1(D3D11_CONTEXT_TYPE Type, HANDLE hEvent) override {
+    std::unique_lock<d3d11_device_mutex> lock(mutex);
+
+    Submit();
+    if (hEvent) {
+      auto shared_event_listener = cmd_queue.GetSharedEventListener();
+      MTLSharedEvent_setWin32EventAtValue(
+          cmd_queue.event, shared_event_listener, hEvent, cmd_queue.GetCurrentEventSeqId()
+      );
+    }
+    // Another device sees what this one wrote to a shared texture after this
+    // Flush (ID3D11Device::OpenSharedResource on Microsoft Learn). Metal does
+    // not order the work of two queues on a texture, so wait until the GPU has
+    // completed the write. A pass without a draw so far is not submitted, and
+    // writes its targets later.
+    auto written = std::min(ctx_state.shared_write_seq_id, cmd_queue.CurrentSeqId() - 1);
+    // During DLL detach at process exit the command queue's threads are gone
+    if (written <= cmd_queue.CoherentSeqId() || this_thread::isInModuleDetachment())
+      return;
+    // The application may signal a fence only after the Flush, so what comes after its Wait() is not waited for
+    DropReachedFences();
+    if (!awaited_fences_.empty())
+      written = std::min(written, awaited_fences_.front().seq - 1);
+    lock.unlock(); // the wait should only stall the current thread
+    auto t0 = clock::now();
+    cmd_queue.WaitCPUFence(written);
+    auto t1 = clock::now();
+    lock.lock();
+    auto &statistics = cmd_queue.CurrentFrameStatistics();
+    statistics.sync_count++;
+    statistics.sync_interval += (t1 - t0);
+  }
+
+  // Forgets the fences that hold back no work any more
+  void
+  DropReachedFences() {
+    auto completed = cmd_queue.CoherentSeqId();
+    std::erase_if(awaited_fences_, [=](auto &fence) {
+      return fence.seq <= completed || fence.event.signaledValue() >= fence.value;
+    });
+  }
+
+  // Hands what is recorded to the encoding thread. What the context submits of
+  // its own goes through here and leaves the wait for a shared write to the
+  // next Flush.
+  void
+  Submit() {
     std::lock_guard<d3d11_device_mutex> lock(mutex);
 
     if (ctx_state.has_dirty_op_since_last_event || promote_flush) {
@@ -538,12 +592,6 @@ public:
       Commit();
     } else {
       device->deferred_destruction->Destroy();
-    }
-    if (hEvent) {
-      auto shared_event_listener = cmd_queue.GetSharedEventListener();
-      MTLSharedEvent_setWin32EventAtValue(
-          cmd_queue.event, shared_event_listener, hEvent, cmd_queue.GetCurrentEventSeqId()
-      );
     }
   }
 
@@ -602,6 +650,8 @@ public:
       used_dynamic.texture->updateImmediateName(seq_id, Rc(used_dynamic.allocation), true);
     }
 
+    if (cmdlist->writes_shared)
+      NoteSharedWrite();
     EmitOP([cmdlist = std::move(cmdlist), query_list = std::move(query_list)](ArgumentEncodingContext &enc) {
       // Finished command list should clean up the encoding context
       enc.pushDeferredVisibilityQueries(query_list.data());
@@ -656,7 +706,7 @@ public:
     EmitOP([event = fence->event, Value](ArgumentEncodingContext &enc) mutable {
       enc.signalEvent(std::move(event), Value);
     });
-    Flush();
+    Submit();
 
     return S_OK;
   }
@@ -665,7 +715,9 @@ public:
     std::lock_guard<d3d11_device_mutex> lock(mutex);
     auto fence = static_cast<MTLD3D11Fence *>(pFence);
 
-    Flush();
+    Submit();
+    DropReachedFences();
+    awaited_fences_.push_back({fence->event, Value, cmd_queue.CurrentSeqId()});
     EmitOP([event = fence->event, Value](ArgumentEncodingContext &enc) mutable {
       enc.waitEvent(std::move(event), Value);
     });
@@ -723,7 +775,7 @@ public:
                   fence](ArgumentEncodingContext &enc) mutable {
             enc.waitEvent(std::move(event), fence);
           });
-          Flush();
+          Submit();
         },
         Key, dwMilliseconds
     );
@@ -742,7 +794,7 @@ public:
                   fence](ArgumentEncodingContext &enc) mutable {
             enc.signalEvent(std::move(event), fence);
           });
-          Flush();
+          Submit();
         },
         Key
     );
@@ -755,6 +807,13 @@ private:
   std::atomic<uint32_t> refcount = 0;
   D3D11Multithread d3dmt_;
   bool ignore_map_flag_no_wait_;
+  // The fences of Wait() that were not reached when last looked at, in the order of the chunks that wait for them
+  struct AwaitedFence {
+    WMT::Reference<WMT::SharedEvent> event;
+    uint64_t value;
+    uint64_t seq;
+  };
+  std::vector<AwaitedFence> awaited_fences_;
   Com<MTLD3D11DeviceContextState, false> state_object_;
 };
 

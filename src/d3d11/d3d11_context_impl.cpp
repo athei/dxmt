@@ -932,6 +932,7 @@ public:
   ClearUnorderedAccessViewUint(D3D11UnorderedAccessView *pUAV, const UINT Values[4]) {
     InvalidateCurrentPass(true);
     SwitchToComputeEncoder();
+    WritesShared(pUAV->resource_.ptr());
     D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
     pUAV->GetDesc(&desc);
     if (desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER)
@@ -1005,6 +1006,7 @@ public:
   ClearUnorderedAccessViewFloat(D3D11UnorderedAccessView *pUAV, const FLOAT Values[4])  {
     InvalidateCurrentPass(true);
     SwitchToComputeEncoder();
+    WritesShared(pUAV->resource_.ptr());
     D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
     pUAV->GetDesc(&desc);
     if (desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER)
@@ -1092,6 +1094,7 @@ public:
         return ClearRenderTargetView(rtv, Color);
       }
       InvalidateCurrentPass(true);
+      WritesShared(rtv->resource_.ptr());
       EmitST([texture = rtv->texture(), view = rtv->viewId(), plane = rtv->description().DepthPlane](ArgumentEncodingContext &enc) {
         enc.clear_rt_cmd.begin(texture, view, plane);
       });
@@ -1133,6 +1136,7 @@ public:
         return ClearDepthStencilView(dsv, D3D11_CLEAR_DEPTH, color[0], 0);
       }
       InvalidateCurrentPass(true);
+      WritesShared(dsv->resource_.ptr());
       EmitST([texture = dsv->texture(), view = dsv->viewId()](ArgumentEncodingContext &enc) {
         enc.clear_rt_cmd.begin(texture, view, 0, D3D11_CLEAR_DEPTH);
       });
@@ -1157,6 +1161,7 @@ public:
     if (auto expected = com_cast<ID3D11UnorderedAccessView>(pView)) {
       InvalidateCurrentPass(true);
       auto uav = static_cast<D3D11UnorderedAccessView *>(expected.ptr());
+      WritesShared(uav->resource_.ptr());
       D3D11_UNORDERED_ACCESS_VIEW_DESC1 desc;
       uav->GetDesc1(&desc);
       if (desc.ViewDimension != D3D11_UAV_DIMENSION_BUFFER) {
@@ -1222,6 +1227,7 @@ public:
       if (!(misc_flags & D3D11_RESOURCE_MISC_GENERATE_MIPS))
         return;
       SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
+      WritesShared(srv->resource_.ptr());
       EmitOP([tex = srv->texture(), viewId = srv->viewId()](ArgumentEncodingContext &enc) {
         // workaround: mipmap generation of a8unorm is borked, so use a r8unorm view
         auto fixedViewId = viewId;
@@ -1275,6 +1281,7 @@ public:
       return;
     }
     InvalidateCurrentPass();
+    WritesShared(GetResourceCommon(pDstResource));
     EmitOP([src = static_cast<D3D11ResourceCommon *>(pSrcResource)->texture(),
             dst = static_cast<D3D11ResourceCommon *>(pDstResource)->texture(),
             dst_level = DstSubresource % Dst.Texture2DDesc.MipLevels,
@@ -3779,6 +3786,18 @@ public:
   void UseCopyDestination(Rc<StagingResource> &);
   void UseCopySource(Rc<StagingResource> &);
 
+  /* Notes that the commands being recorded write a texture with
+     shared_unkeyed_ */
+  void NoteSharedWrite();
+
+  /* Called behind what ends the previous pass, since that can commit the
+     commands recorded so far, and the write comes after them */
+  void
+  WritesShared(D3D11ResourceCommon *resource) {
+    if (resource->shared_unkeyed_)
+      NoteSharedWrite();
+  }
+
   std::pair<BufferAllocation *, uint32_t>
   GetDynamicBufferAllocation(Rc<DynamicBuffer> &dynamic);
 
@@ -3810,6 +3829,11 @@ public:
     bool uav_bound = UAVBindingSet.any_bound_masked(reflection->UAVSlotMask);
     if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_bound)
       return;
+
+    if (uav_bound && device->shares_unkeyed.load(std::memory_order_relaxed)) {
+      for (const auto &[slot, entry] : UAVBindingSet)
+        WritesShared(entry.View->resource_.ptr());
+    }
 
     if (reflection->NumConstantBuffers && dirty_cbuffer) {
       auto ConstantBufferCount = reflection->NumConstantBuffers;
@@ -4412,14 +4436,14 @@ public:
     if (GetTypelessGroup(cmd.Src.Format) != GetTypelessGroup(cmd.Dst.Format) &&
         device->GetFeatureLevel() < D3D_FEATURE_LEVEL_10_1)
       return;
-    if ((cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) != (cmd.DstFormat.Flag & MTL_DXGI_FORMAT_BC)) {
-      if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) {
-        return CopyTextureFromCompressed(std::move(cmd));
-      } else {
-        return CopyTextureToCompressed(std::move(cmd));
-      }
-    }
-    return CopyTextureBitcast(std::move(cmd));
+    auto dst = GetResourceCommon(cmd.pDst);
+    if ((cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) == (cmd.DstFormat.Flag & MTL_DXGI_FORMAT_BC))
+      CopyTextureBitcast(std::move(cmd));
+    else if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC)
+      CopyTextureFromCompressed(std::move(cmd));
+    else
+      CopyTextureToCompressed(std::move(cmd));
+    WritesShared(dst);
   }
 
   void
@@ -4736,6 +4760,7 @@ public:
         }
       }
       SwitchToBlitEncoder(CommandBufferState::UpdateBlitEncoderActive);
+      WritesShared(GetResourceCommon(cmd.pDst));
       EmitOP([staging_buffer, offset, dst = std::move(dst), cmd = std::move(cmd),
             bytes_per_depth_slice](ArgumentEncodingContext &enc) {
         auto texture = enc.access(dst, cmd.Dst.MipLevel, cmd.Dst.ArraySlice, ResourceAccess::Write);
@@ -4769,8 +4794,8 @@ public:
     std::lock_guard<mutex_t> lock(mutex);
 
     if (auto dst = GetTexture(cmd.pDst)) {
-
       SwitchToBlitEncoder(CommandBufferState::UpdateBlitEncoderActive);
+      WritesShared(GetResourceCommon(cmd.pDst));
       EmitOP([=, src = std::move(src), dst = std::move(dst), cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
         auto [src_buffer, src_offset] = enc.access(src, 0, src->length(), ResourceAccess::Read);
         auto texture = enc.access(dst, cmd.Dst.MipLevel, cmd.Dst.ArraySlice, ResourceAccess::Write);
@@ -5023,6 +5048,7 @@ public:
   void
   ClearRenderTargetView(D3D11RenderTargetView *pRenderTargetView, const FLOAT ColorRGBA[4]) {
     InvalidateCurrentPass();
+    WritesShared(pRenderTargetView->resource_.ptr());
     auto clear_color = WMTClearColor{ColorRGBA[0], ColorRGBA[1], ColorRGBA[2], ColorRGBA[3]};
     auto &props = pRenderTargetView->description();
 
@@ -5037,6 +5063,7 @@ public:
     if (ClearFlags == 0)
       return;
     InvalidateCurrentPass();
+    WritesShared(pDepthStencilView->resource_.ptr());
     auto &props = pDepthStencilView->description();
 
     EmitOP([texture = pDepthStencilView->texture(), view = pDepthStencilView->viewId(),
@@ -5110,6 +5137,7 @@ public:
           auto props = rtv->description();
           rtvs[i] = {rtv->texture(), rtv->viewId(), i, props.DepthPlane, rtv->pixelFormat()};
           D3D11_ASSERT(rtv->pixelFormat() != WMTPixelFormatInvalid);
+          WritesShared(rtv->resource_.ptr());
           effective_render_target++;
         } else {
           rtvs[i].RenderTargetIndex = i;
@@ -5128,6 +5156,7 @@ public:
       bool uav_only = false;
       uint32_t sample_count = state_.OutputMerger.SampleCount;
       if (state_.OutputMerger.DSV) {
+        WritesShared(state_.OutputMerger.DSV->resource_.ptr());
         dsv_info.Texture = state_.OutputMerger.DSV->texture();
         dsv_info.viewId = state_.OutputMerger.DSV->viewId();
         dsv_info.PixelFormat = state_.OutputMerger.DSV->pixelFormat();
@@ -6091,6 +6120,7 @@ public:
     }
 
     ctx_->InvalidateCurrentPass();
+    ctx_->WritesShared(static_cast<D3D11ResourceCommon *>(pDesc->Output));
     ctx_->EmitOP([input = std::move(input), output = std::move(output),
                   depth = std::move(depth),
                   motion_vector = std::move(motion_vector),
@@ -6244,6 +6274,7 @@ public:
     cpu_command_allocator.free_blocks(~0uLL);
 
     promote_flush = false;
+    writes_shared = false;
   };
 
   HRESULT
@@ -6314,6 +6345,9 @@ public:
 #pragma endregion
 
   bool promote_flush = false;
+  /* Whether the list writes a texture with shared_unkeyed_, for the context
+     that executes it */
+  bool writes_shared = false;
 
   std::vector<used_dynamic_buffer> used_dynamic_buffers;
   std::vector<used_dynamic_lineartexture> used_dynamic_lineartextures;

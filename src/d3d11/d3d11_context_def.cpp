@@ -66,6 +66,11 @@ void DeferredContextBase::UseCopySource(Rc<StagingResource> &staging) {
 }
 
 template <>
+void DeferredContextBase::NoteSharedWrite() {
+  ctx_state.current_cmdlist->writes_shared = true;
+}
+
+template <>
 std::pair<BufferAllocation *, uint32_t>
 DeferredContextBase::GetDynamicBufferAllocation(Rc<DynamicBuffer> &dynamic) {
   D3D11_ASSERT(
@@ -426,6 +431,8 @@ public:
     auto &current = ctx_state.current_cmdlist;
 
     promote_flush = promote_flush || cmdlist->promote_flush;
+    if (cmdlist->writes_shared)
+      NoteSharedWrite();
 
     auto first_query = current->visibility_query_count;
     for (const auto &[query, index] : cmdlist->issued_visibility_query)

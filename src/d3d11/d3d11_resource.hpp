@@ -144,6 +144,9 @@ struct D3D11ResourceCommon : ID3D11Resource {
   /* the DXGI usage of a swap chain's back buffer, 0 for other resources */
   DXGI_USAGE swapchain_usage_{};
   Rc<KeyedMutex> keyed_mutex_{};
+  /* a shared texture without a keyed mutex: only the Flush of the context that
+     wrote it orders the work of other devices after the write */
+  bool shared_unkeyed_{};
 
   const Rc<Buffer> &buffer() const {
     return buffer_;

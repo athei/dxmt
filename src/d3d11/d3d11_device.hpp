@@ -101,6 +101,9 @@ public:
 
   d3d11_device_mutex mutex;
 
+  /* Whether any resource of this device has shared_unkeyed_ */
+  std::atomic<bool> shares_unkeyed = false;
+
   /* The released resources of this device that wait for the immediate
      context's next commit */
   const Rc<DeferredDestruction> deferred_destruction = new DeferredDestruction();
