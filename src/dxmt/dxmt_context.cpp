@@ -1431,7 +1431,12 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
 
   QueryReadbacks readbacks{};
 
-  if (auto count = vro_state_.reset()) {
+  // A query that ends in this command buffer needs its issue() also when no draw
+  // was counted here, or it never completes
+  auto count = vro_state_.reset();
+  if (count || std::any_of(pending_queries_.begin(), pending_queries_.end(), [=](auto &query) {
+        return query->queryEndAt() == seqId;
+      })) {
     readbacks.visibility = std::make_unique<VisibilityResultReadback>(
         device_, seqId, count, pending_queries_
     );
