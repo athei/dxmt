@@ -22,6 +22,7 @@
 #include <array>
 #include <map>
 #include <string>
+#include <set>
 #include <string_view>
 #include <variant>
 #include "packed_variant_list.hpp"
@@ -848,8 +849,17 @@ public:
   BasicBlockTarget target;
   std::string debug_name;
   /* Set by find_store_fences: the textures whose stores in the block get a fence, and those fenced at its start. */
-  std::map<uint32_t, llvm::air::StoreFence> store_fences;
+  std::set<uint32_t> store_fences;
   std::vector<AtomicDstOperandUAV> fences;
+  /* Set by find_atomic_stores: the textures whose stores in the block are atomic, those whose stores or reads in it
+     need a fence before them because of an earlier atomic, and those whose reads need one after them because of a
+     later one. */
+  std::set<uint32_t> atomic_stores;
+  std::set<uint32_t> stores_after_atomic;
+  std::set<uint32_t> reads_after_atomic;
+  std::set<uint32_t> reads_before_atomic;
+  /* Set by find_atomic_stores: a fence over device memory at the end of the block, in front of a loop. */
+  bool memory_fence = false;
 
   BasicBlock(const char *name)
       : instructions(), target(BasicBlockUndefined{}), debug_name(name) {}

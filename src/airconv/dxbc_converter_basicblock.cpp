@@ -96,8 +96,10 @@ llvm::Expected<llvm::BasicBlock *> convert_basicblocks(
 
     for (auto &texture : current->fences)
       dxbc.FenceTexture(texture);
-    dxbc.StoreFences = &current->store_fences;
+    dxbc.Block = current;
     current->instructions.for_each(dxbc);
+    if (current->memory_fence)
+      dxbc.FenceMemory();
 
     if (auto err = std::visit(
           patterns{

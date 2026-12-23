@@ -3,20 +3,25 @@
 
 namespace llvm::air {
 
-/* The later accesses of a thread to the texture for which a store has a fence after it. */
+/* The other accesses of a thread to the texture for which a store or a read has a fence. */
 enum class StoreFence {
-  BeforeAtomic,
+  BeforeAtomic, // of a read only: an atomic or an atomic store
   BeforeWrite, // a store or an atomic
+  AfterAtomic, // an atomic or an atomic store. The fence is one over device memory
 };
 
-/* Lets DropTextureFencesPass drop the fence, which directly follows the store. */
+/**
+ * Lets DropTextureFencesPass drop the fence, which directly follows the store or read, or is directly before it if
+ * AfterAtomic. Of a read it is then before the texture fence that each read of a UAV has.
+ */
 void MarkStoreFence(CallInst *Fence, StoreFence Kind);
 
 /**
- * Drops the marked fences that no later access needs: one after a store stays only if a later access of its kind by the
- * same thread can name the same texel, or if the pass cannot tell. The converter has one after each store that such an
- * access can follow (find_store_fences), but most threads take texels of their own, as a downsampler does, and a fence
- * makes the thread wait for the store.
+ * Drops the marked fences that no other access needs: one stays only if a later access of its kind by the same thread, or
+ * an earlier one if the fence is before the store, can name the same texel, or if the pass cannot tell. A read whose
+ * result the later access uses needs none. The converter has one after each store or read that such an access can
+ * follow (find_store_fences, find_atomic_stores), but most threads take texels of their own, as a downsampler does, and
+ * a fence makes the thread wait for the store.
  *
  * The converter's other fences stay, and a marked one is not needed where one of those follows before the texture's
  * next store or atomic. The marks are removed.

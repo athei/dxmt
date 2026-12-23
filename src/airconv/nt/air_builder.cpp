@@ -760,6 +760,42 @@ AIRBuilder::CreateWrite(
   return builder.CreateCall(Fn, Ops);
 }
 
+CallInst *
+AIRBuilder::CreateAtomicStore(
+    const Texture &Texture, Value *Handle, Value *Pos, Value *ArrayIndex, Value *ValVec4
+) {
+  assert(Texture.kind <= Texture::last_resource_kind);
+  auto &TexInfo = TextureInfo[Texture.kind];
+
+  auto &Context = getContext();
+  auto Attrs = AttributeList::get(
+      Context,
+      {
+          {1U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},
+          {~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
+          {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)},
+      }
+  );
+
+  SmallVector<Value *> Ops{Handle, ValVec4, Pos};
+  if (TexInfo.is_array)
+    Ops.push_back(ArrayIndex);
+  Ops.push_back(getInt(0)); // memory order relaxed
+  Ops.push_back(getInt(Texture.memory_access));
+
+  SmallVector<Type *> Tys;
+  for (auto Op : Ops)
+    Tys.push_back(Op->getType());
+
+  std::string FnName = "air.atomic_store_explicit_";
+  FnName += TexInfo.air_symbol_suffix;
+  FnName += getTypeOverloadSuffix(getTexelType(Texture), getTexelSign(Texture));
+
+  auto Fn = getModule()->getOrInsertFunction(FnName, FunctionType::get(getVoidTy(), Tys, false), Attrs);
+
+  return builder.CreateCall(Fn, Ops);
+}
+
 std::pair<Value *, Value *>
 AIRBuilder::CreateGather(
     const Texture &Texture, Value *Handle, Value *Sampler, Value *Coord, Value *ArrayIndex, Value *Offset,

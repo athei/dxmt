@@ -209,6 +209,9 @@ public:
       Value *ValVec4, bool DeviceCoherent = false
   );
 
+  /* Metal keeps it in order with the thread's atomics on the texel, unlike a write. The texture needs atomic usage. */
+  CallInst *CreateAtomicStore(const Texture &Texture, Value *Handle, Value *Pos, Value *ArrayIndex, Value *ValVec4);
+
   std::pair<Value *, Value *> CreateAtomicCmpXchg(
       const Texture &Texture, Value *Handle, Value *Pos, Value *CmpVec4, Value *NewVec4, Value *ArrayIndex = nullptr
   );

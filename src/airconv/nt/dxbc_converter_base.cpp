@@ -1471,14 +1471,20 @@ Converter::operator()(const InstLoadUAVTyped &load) {
     return;
   }
 
-  if (Tex->Texture.memory_access == Texture::acesss_readwrite)
-    air.CreateTextureFence(Tex->Texture, Tex->Handle);
-  
   if (OOB)
     Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
 
+  const bool ReadWrite = Tex->Texture.memory_access == Texture::acesss_readwrite;
+  if (ReadWrite) {
+    if (Block->reads_after_atomic.contains(load.src_uav.range_id))
+      MarkStoreFence(air.CreateAtomicFence(MemFlags::Device, ThreadScope::Device), StoreFence::AfterAtomic);
+    air.CreateTextureFence(Tex->Texture, Tex->Handle);
+  }
+
   auto [Value, Residency] =
       air.CreateRead(Tex->Texture, Tex->Handle, Address, ArrayIndex, SampleIndex, air.getInt(0), Tex->GlobalCoherent);
+  if (ReadWrite && Block->reads_before_atomic.contains(load.src_uav.range_id))
+    MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), StoreFence::BeforeAtomic);
 
   StoreOperand(load.dst, MaskSwizzle(Value, GetMask(load.dst), Tex->Swizzle));
 }
@@ -1490,6 +1496,12 @@ Converter::FenceTexture(const AtomicDstOperandUAV &DstOp) {
   auto Tex = LoadTexture(DstOp);
   if (Tex && Tex->Texture.memory_access == llvm::air::Texture::acesss_readwrite)
     air.CreateTextureFence(Tex->Texture, Tex->Handle);
+}
+
+void
+Converter::FenceMemory() {
+  if (!res.skip_uav_writes)
+    air.CreateAtomicFence(llvm::air::MemFlags::Device, llvm::air::ThreadScope::Device);
 }
 
 void
@@ -1541,9 +1553,15 @@ Converter::operator()(const InstStoreUAVTyped &store) {
   if (OOB)
     Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
 
+  if (Block->atomic_stores.contains(store.dst.range_id)) {
+    air.CreateAtomicStore(Tex->Texture, Tex->Handle, Address, ArrayIndex, Value);
+    return;
+  }
+  if (Block->stores_after_atomic.contains(store.dst.range_id))
+    MarkStoreFence(air.CreateAtomicFence(MemFlags::Device, ThreadScope::Device), StoreFence::AfterAtomic);
   air.CreateWrite(Tex->Texture, Tex->Handle, Address, ArrayIndex, nullptr, ir.getInt32(0), Value, Tex->GlobalCoherent);
-  if (auto Fence = StoreFences->find(store.dst.range_id); Fence != StoreFences->end())
-    MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), Fence->second);
+  if (Block->store_fences.contains(store.dst.range_id))
+    MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), StoreFence::BeforeWrite);
 }
 
 llvm::Value *

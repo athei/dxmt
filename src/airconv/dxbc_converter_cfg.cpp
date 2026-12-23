@@ -143,9 +143,181 @@ fence_loop_ends(
   return fenced;
 }
 
+/* Fences device memory in front of the outermost loop around the block, where one of the blocks in earlier can come
+   first. */
+static void
+fence_loop_start(
+    const std::vector<std::unique_ptr<BasicBlock>> &all_bb, const BasicBlock *bb,
+    const std::vector<const BasicBlock *> &earlier, Reachable &reaches
+) {
+  auto in_loop = [&](const BasicBlock *other) { return reaches(bb, other) && reaches(other, bb); };
+  for (auto &from : all_bb) {
+    auto next = successors(*from);
+    if (!in_loop(from.get()) && std::any_of(next.begin(), next.end(), in_loop) &&
+        std::any_of(earlier.begin(), earlier.end(), [&](auto first) {
+          return first == from.get() || reaches(first, from.get());
+        }))
+      from->memory_fence = true;
+  }
+}
+
+/* The accesses of one block to one texture. */
+struct TextureAccesses {
+  std::vector<AtomicDstOperandUAV> stores;
+  std::vector<AtomicDstOperandUAV> atomics;
+  bool atomic_before_store = false;
+  bool atomic_after_store = false;
+  bool reads = false;
+  bool atomic_before_read = false;
+  bool store_before_read = false;
+  bool atomic_after_read = false;
+  bool store_after_read = false;
+};
+using TextureUses = std::map<uint32_t, std::map<BasicBlock *, TextureAccesses>>;
+
+static TextureUses
+find_texture_uses(const std::vector<std::unique_ptr<BasicBlock>> &all_bb, ShaderInfo &shader_info) {
+  TextureUses textures;
+  for (auto &bb : all_bb) {
+    auto accesses = [&](uint32_t range_id) -> TextureAccesses * {
+      if (shader_info.uavMap[range_id].resource_type == ResourceType::NonApplicable)
+        return nullptr;
+      return &textures[range_id][bb.get()];
+    };
+    auto atomic = [&](const std::variant<AtomicDstOperandUAV, AtomicOperandTGSM> &dst) {
+      auto uav = std::get_if<AtomicDstOperandUAV>(&dst);
+      /* Metal has no atomic for float texels, so AIRBuilder makes none. */
+      if (!uav || shader_info.uavMap[uav->range_id].scaler_type == ScalerDataType::Float)
+        return;
+      if (auto found = accesses(uav->range_id)) {
+        found->atomics.push_back(*uav);
+        found->atomic_after_store |= !found->stores.empty();
+        found->atomic_after_read |= found->reads;
+      }
+    };
+    bb->instructions.for_each(patterns{
+        [&](const InstStoreUAVTyped &store) {
+          if (auto found = accesses(store.dst.range_id)) {
+            found->stores.push_back(store.dst);
+            found->atomic_before_store |= !found->atomics.empty();
+            found->store_after_read |= found->reads;
+          }
+        },
+        [&](const InstLoadUAVTyped &load) {
+          if (auto found = accesses(load.src_uav.range_id)) {
+            found->reads = true;
+            found->atomic_before_read |= !found->atomics.empty();
+            found->store_before_read |= !found->stores.empty();
+          }
+        },
+        [&](const InstAtomicBinOp &op) { atomic(op.dst); },
+        [&](const InstAtomicImmCmpExchange &op) { atomic(op.dst_resource); },
+        [](const auto &) {},
+    });
+  }
+  return textures;
+}
+
+/* Of a discard, which is alone in its block. The block goes on to the next one, but the invocation does no more. */
+static bool
+discards(const BasicBlock &bb) {
+  bool found = false;
+  bb.instructions.for_each(patterns{[&](const InstPixelDiscard &) { found = true; }, [](const auto &) {}});
+  return found;
+}
+
+/* Whether an invocation can get from one of the blocks to another, or to its end if that is null, without the last. */
+static bool
+can_avoid(std::vector<const BasicBlock *> from, const BasicBlock *to, const BasicBlock *without) {
+  std::set<const BasicBlock *> seen;
+  while (!from.empty()) {
+    auto bb = from.back();
+    from.pop_back();
+    if (bb == without || !seen.insert(bb).second)
+      continue;
+    auto next = successors(*bb);
+    if (to ? bb == to : next.empty() || discards(*bb))
+      return true;
+    from.insert(from.end(), next.begin(), next.end());
+  }
+  return false;
+}
+
+/**
+ * Finds the stores that Metal would not keep after an earlier atomic of the same invocation on the texel. A texture
+ * fence does not help there. An atomic store does, and it needs no fence before a later atomic either.
+ *
+ * It writes nothing to a texture without atomic usage, and the application can bind such a one if the shader's atomic
+ * does not run, as in a branch or after a discard. So a store is atomic only if an atomic through the same UAV runs
+ * before or after it whenever the store runs. Any other store gets a fence over device memory before it if an atomic
+ * or an atomic store can come first: Metal would not keep it after either.
+ *
+ * A read after either gets that fence as well, before the texture fence each read of a UAV has. It needs both, in this
+ * order. A read before either gets a texture fence after it, or it could return the later value.
+ *
+ * In a vertex, hull, domain or geometry shader a store or a read in a loop has none of these fences, as they would run
+ * in each turn (find_store_fences). For the atomics before the loop there is one fence in front of it.
+ */
+static void
+find_atomic_stores(
+    const std::vector<std::unique_ptr<BasicBlock>> &all_bb, const TextureUses &textures, Reachable &reaches,
+    bool fence_each_turn
+) {
+  std::vector<const BasicBlock *> entries{all_bb.front().get()};
+  for (auto &bb : all_bb)
+    if (auto phase = std::get_if<BasicBlockInstanceBarrier>(&bb->target))
+      entries.insert(entries.end(), {phase->active, phase->sync});
+
+  /* Only shader model 5.1 has a variable index, which can name another texture each time. */
+  auto same_uav = [](const AtomicDstOperandUAV &a, const AtomicDstOperandUAV &b) {
+    auto index = std::get_if<uint32_t>(&a.index), other = std::get_if<uint32_t>(&b.index);
+    return index && other && *index == *other;
+  };
+  for (auto &[range_id, blocks] : textures) {
+    auto always_atomic = [&](const BasicBlock *bb, const AtomicDstOperandUAV &store) {
+      return std::any_of(blocks.begin(), blocks.end(), [&](auto &other) {
+        auto &[atomic_bb, there] = other;
+        return std::any_of(
+                   there.atomics.begin(), there.atomics.end(), [&](auto &atomic) { return same_uav(store, atomic); }
+               ) &&
+               (atomic_bb == bb || !can_avoid(entries, bb, atomic_bb) || !can_avoid({bb}, nullptr, atomic_bb));
+      });
+    };
+    for (auto &[bb, here] : blocks)
+      if (!here.stores.empty() && std::all_of(here.stores.begin(), here.stores.end(), [&, bb = bb](auto &store) {
+            return always_atomic(bb, store);
+          }))
+        bb->atomic_stores.insert(range_id);
+    for (auto &[bb, here] : blocks) {
+      bool atomic_stores = bb->atomic_stores.contains(range_id);
+      std::vector<const BasicBlock *> earlier, later;
+      for (auto &[other, there] : blocks) {
+        if (there.atomics.empty() && !other->atomic_stores.contains(range_id))
+          continue;
+        if (reaches(other, bb))
+          earlier.push_back(other);
+        if (reaches(bb, other))
+          later.push_back(other);
+      }
+      if (!fence_each_turn && reaches(bb, bb)) {
+        if (here.reads || (!here.stores.empty() && !atomic_stores))
+          fence_loop_start(all_bb, bb, earlier, reaches);
+        continue;
+      }
+      const bool after_atomic = !earlier.empty();
+      if (!here.stores.empty() && !atomic_stores && (here.atomic_before_store || after_atomic))
+        bb->stores_after_atomic.insert(range_id);
+      if (here.reads && (here.atomic_before_read || (atomic_stores && here.store_before_read) || after_atomic))
+        bb->reads_after_atomic.insert(range_id);
+      if (here.reads && (here.atomic_after_read || (atomic_stores && here.store_after_read) || !later.empty()))
+        bb->reads_before_atomic.insert(range_id);
+    }
+  }
+}
+
 /**
  * Finds the fences that keep a store before a later store or atomic of the same invocation on the texel. A store that
- * one can follow gets a fence of its own.
+ * one can follow gets a fence of its own, but for an atomic store.
  *
  * In a vertex, hull, domain or geometry shader a store in a loop has none. For the stores and atomics after the loop
  * there is one fence where the outermost loop ends, and those in the loop go without: Metal ends the vertex, object
@@ -154,57 +326,22 @@ fence_loop_ends(
  */
 static void
 find_store_fences(
-    const std::vector<std::unique_ptr<BasicBlock>> &all_bb, D3D10_SB_TOKENIZED_PROGRAM_TYPE shader_type,
-    ShaderInfo &shader_info
+    const std::vector<std::unique_ptr<BasicBlock>> &all_bb, const TextureUses &textures, Reachable &reaches,
+    bool fence_each_turn, ShaderInfo &shader_info
 ) {
-  using llvm::air::StoreFence;
-  const bool fence_each_turn = shader_type == D3D11_SB_COMPUTE_SHADER || shader_type == D3D10_SB_PIXEL_SHADER;
-  struct Accesses {
-    std::vector<AtomicDstOperandUAV> stores;
-    bool atomic = false;
-    bool atomic_after_store = false;
-  };
-  std::map<uint32_t, std::map<BasicBlock *, Accesses>> textures;
-
-  for (auto &bb : all_bb) {
-    auto accesses = [&](uint32_t range_id) -> Accesses * {
-      auto type = shader_info.uavMap[range_id].resource_type;
-      if (type == ResourceType::NonApplicable)
-        return nullptr;
-      return &textures[range_id][bb.get()];
-    };
-    auto atomic = [&](const std::variant<AtomicDstOperandUAV, AtomicOperandTGSM> &dst) {
-      auto uav = std::get_if<AtomicDstOperandUAV>(&dst);
-      if (auto found = uav ? accesses(uav->range_id) : nullptr) {
-        found->atomic = true;
-        found->atomic_after_store |= !found->stores.empty();
-      }
-    };
-    bb->instructions.for_each(patterns{
-        [&](const InstStoreUAVTyped &store) {
-          if (auto found = accesses(store.dst.range_id))
-            found->stores.push_back(store.dst);
-        },
-        [&](const InstAtomicBinOp &op) { atomic(op.dst); },
-        [&](const InstAtomicImmCmpExchange &op) { atomic(op.dst_resource); },
-        [](const auto &) {},
-    });
-  }
-
-  Reachable reaches;
   for (auto &[range_id, blocks] : textures) {
     auto &uav = shader_info.uavMap[range_id];
     for (auto &[bb, here] : blocks) {
-      if (here.stores.empty())
+      if (here.stores.empty() || bb->atomic_stores.contains(range_id))
         continue;
       std::vector<const BasicBlock *> later;
       for (auto &[other, there] : blocks)
-        if ((!there.stores.empty() || there.atomic) && reaches(bb, other))
+        if ((!there.stores.empty() || !there.atomics.empty()) && reaches(bb, other))
           later.push_back(other);
       if (!fence_each_turn && reaches(bb, bb)) {
         uav.fenced |= fence_loop_ends(all_bb, bb, here.stores, later, reaches);
       } else if (here.atomic_after_store || here.stores.size() > 1 || !later.empty()) {
-        bb->store_fences[range_id] = StoreFence::BeforeWrite;
+        bb->store_fences.insert(range_id);
         uav.fenced = true;
       }
     }
@@ -886,7 +1023,12 @@ read_control_flow(
     call_targets = new_call_targets;
   }
 
-  find_store_fences(all_bb, sm50_shader->shader_type, shader_info);
+  auto textures = find_texture_uses(all_bb, shader_info);
+  Reachable reaches;
+  const bool fence_each_turn =
+      sm50_shader->shader_type == D3D11_SB_COMPUTE_SHADER || sm50_shader->shader_type == D3D10_SB_PIXEL_SHADER;
+  find_atomic_stores(all_bb, textures, reaches, fence_each_turn);
+  find_store_fences(all_bb, textures, reaches, fence_each_turn, shader_info);
   return all_bb;
 }
 

@@ -39,13 +39,43 @@ Callee(const CallInst &Call) {
 
 static bool
 IsStore(const CallInst &Call) {
-  return Callee(Call).startswith("air.write_texture");
+  return Callee(Call).startswith("air.write_texture") || Callee(Call).startswith("air.atomic_store_");
+}
+
+static bool
+IsRead(const CallInst &Call) {
+  return Callee(Call).startswith("air.read_texture");
+}
+
+/* The fence that StoreFence::AfterAtomic is for. */
+static bool
+IsMemoryFence(const CallInst &Call) {
+  return Callee(Call) == "air.atomic.fence";
 }
 
 /* A store or an atomic. Those of buffers are store instructions and air.atomic.* */
 static bool
 IsWrite(const CallInst &Call) {
   return IsStore(Call) || Callee(Call).startswith("air.atomic_");
+}
+
+/**
+ * Whether the later access cannot start before the read is done, as it uses the read's result. A value that only some
+ * ways to it take from the read does not count. Seen breaks cycles.
+ */
+static bool
+Uses(const Value *V, const CallInst &Read, SmallPtrSetImpl<const Value *> &Seen) {
+  if (V == &Read)
+    return true;
+  auto *Def = dyn_cast<Instruction>(V);
+  if (!Def || isa<LoadInst>(Def) || !Seen.insert(Def).second)
+    return false;
+  auto From = [&](const Value *Operand) { return Uses(Operand, Read, Seen); };
+  if (auto *Choice = dyn_cast<SelectInst>(Def))
+    return From(Choice->getCondition()) || (From(Choice->getTrueValue()) && From(Choice->getFalseValue()));
+  if (isa<PHINode>(Def))
+    return all_of(Def->operand_values(), From);
+  return any_of(Def->operand_values(), From);
 }
 
 /**
@@ -97,22 +127,25 @@ struct Slot {
   }
 };
 
-/* The stores and atomics one thread can run after the store with no other fence of the texture in between. */
+/**
+ * The stores, atomics and reads one thread can run after the store, atomic or read. With StoreFence, only those with no
+ * other fence of the texture in between.
+ */
 static SmallPtrSet<CallInst *, 8>
-WritesAfter(CallInst *Store, unsigned StoreFence, const DataLayout &DL) {
+AccessesAfter(CallInst *Access, Optional<unsigned> StoreFence, const DataLayout &DL) {
   SmallPtrSet<CallInst *, 8> Found;
   SmallPtrSet<BasicBlock *, 16> Seen;
   SmallVector<BasicBlock *, 8> Next;
-  Slot Texture(Store->getArgOperand(0), DL);
+  Slot Texture(Access->getArgOperand(0), DL);
 
   auto Scan = [&](BasicBlock &Block, BasicBlock::iterator From) {
     for (auto &I : make_range(From, Block.end())) {
       auto *Call = dyn_cast<CallInst>(&I);
       if (!Call)
         continue;
-      if (IsWrite(*Call))
+      if (IsWrite(*Call) || IsRead(*Call))
         Found.insert(Call);
-      else if (Callee(*Call).startswith("air.fence_texture") && !Call->getMetadata(StoreFence) &&
+      else if (StoreFence && Callee(*Call).startswith("air.fence_texture") && !Call->getMetadata(*StoreFence) &&
                Texture.Same(Slot(Call->getArgOperand(0), DL)))
         return;
     }
@@ -121,7 +154,7 @@ WritesAfter(CallInst *Store, unsigned StoreFence, const DataLayout &DL) {
         Next.push_back(Successor);
   };
 
-  Scan(*Store->getParent(), std::next(Store->getIterator()));
+  Scan(*Access->getParent(), std::next(Access->getIterator()));
   while (!Next.empty()) {
     auto *Block = Next.pop_back_val();
     Scan(*Block, Block->begin());
@@ -406,13 +439,15 @@ private:
   }
 
   /**
-   * The coordinates of a store or an atomic and, of an array, its layer, which AIRBuilder::CreateWrite, CreateAtomicRMW
-   * and CreateAtomicCmpXchg pass right after the handle. Null is one the analysis does not follow.
+   * The coordinates of a store, an atomic or a read and, of an array, its layer, which AIRBuilder::CreateWrite,
+   * CreateRead, CreateAtomicRMW and CreateAtomicCmpXchg pass right after the handle, and CreateAtomicStore after the
+   * value. Null is one the analysis does not follow.
    */
   SmallVector<const SCEV *, 4>
   Coordinates(CallInst *Write) {
     SmallVector<const SCEV *, 4> All;
-    auto *Position = Write->getArgOperand(1);
+    const unsigned At = Callee(*Write).startswith("air.atomic_store_") ? 2 : 1;
+    auto *Position = Write->getArgOperand(At);
     if (Callee(*Write).contains("_texture_buffer"))
       Position = ElementIndex(Write->getArgOperand(0), Position);
     if (auto *Vector = dyn_cast<FixedVectorType>(Position->getType()))
@@ -420,7 +455,7 @@ private:
         All.push_back(Component(Position, I));
     else
       All.push_back(Scalar(Position));
-    if (auto *Layer = Write->getArgOperand(2); Layer->getType()->isIntegerTy())
+    if (auto *Layer = Write->getArgOperand(At + 1); Callee(*Write).contains("_array"))
       All.push_back(Scalar(Layer));
     return All;
   }
@@ -430,10 +465,13 @@ private:
 static SmallVector<CallInst *, 8>
 NeedlessFences(Function &F, ArrayRef<CallInst *> Fences, unsigned StoreFence, FunctionAnalysisManager &AM) {
   SmallPtrSet<const Function *, 8> Seen;
+  SmallVector<CallInst *, 8> Atomics;
   for (auto &I : instructions(F)) {
     auto *Call = dyn_cast<CallInst>(&I);
     if (!Call || isa<IntrinsicInst>(Call))
       continue;
+    if (Callee(*Call).startswith("air.atomic_"))
+      Atomics.push_back(Call);
     /* Which texels a function of the module writes is not followed. */
     auto *Called = Call->getCalledFunction();
     if (!Called || WritesTexture(*Called, Seen))
@@ -449,14 +487,40 @@ NeedlessFences(Function &F, ArrayRef<CallInst *> Fences, unsigned StoreFence, Fu
   Texels Texels(AM.getResult<ScalarEvolutionAnalysis>(F), LI, DL);
   SmallVector<CallInst *, 8> Found;
   for (auto *Fence : Fences) {
-    auto *Store = dyn_cast_or_null<CallInst>(Fence->getPrevNonDebugInstruction());
-    if (!Store || !IsStore(*Store) || Store->getArgOperand(0) != Fence->getArgOperand(0))
+    if (IsMemoryFence(*Fence)) {
+      auto *Access = dyn_cast_or_null<CallInst>(Fence->getNextNonDebugInstruction());
+      if (Access && Callee(*Access).startswith("air.fence_texture"))
+        Access = dyn_cast_or_null<CallInst>(Access->getNextNonDebugInstruction());
+      if (!Access || !(IsStore(*Access) || IsRead(*Access)))
+        continue;
+      Slot Texture(Access->getArgOperand(0), DL);
+      if (none_of(Atomics, [&](CallInst *Atomic) {
+            return AccessesAfter(Atomic, None, DL).contains(Access) &&
+                   !Texture.Different(Slot(Atomic->getArgOperand(0), DL)) && !Texels.Apart(Atomic, Access);
+          }))
+        Found.push_back(Fence);
       continue;
-    Slot Texture(Store->getArgOperand(0), DL);
+    }
+    /* The converter takes a read's value out of its result before the fence. */
+    auto *Before = Fence->getPrevNonDebugInstruction();
+    while (isa_and_nonnull<ExtractValueInst>(Before))
+      Before = Before->getPrevNonDebugInstruction();
+    auto *Access = dyn_cast_or_null<CallInst>(Before);
+    if (!Access || !(IsStore(*Access) || IsRead(*Access)) || Access->getArgOperand(0) != Fence->getArgOperand(0))
+      continue;
+    Slot Texture(Access->getArgOperand(0), DL);
     bool AtomicsOnly = Fence->getMetadata(StoreFence)->getNumOperands() != 0;
-    if (none_of(WritesAfter(Store, StoreFence, DL), [&](CallInst *Later) {
-          return !(AtomicsOnly && IsStore(*Later)) && !Texture.Different(Slot(Later->getArgOperand(0), DL)) &&
-                 !Texels.Apart(Store, Later);
+    /* What the fence is not for. */
+    auto Other = [&](const CallInst &Later) {
+      if (!IsRead(*Access))
+        return !IsWrite(Later);
+      SmallPtrSet<const Value *, 16> Seen;
+      return !IsWrite(Later) || (AtomicsOnly && Callee(Later).startswith("air.write_texture")) ||
+             any_of(Later.args(), [&](const Use &Operand) { return Uses(Operand, *Access, Seen); });
+    };
+    if (none_of(AccessesAfter(Access, StoreFence, DL), [&](CallInst *Later) {
+          return !Other(*Later) && !Texture.Different(Slot(Later->getArgOperand(0), DL)) &&
+                 !Texels.Apart(Access, Later);
         }))
       Found.push_back(Fence);
   }
