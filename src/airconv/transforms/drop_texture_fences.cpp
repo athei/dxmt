@@ -59,6 +59,42 @@ IsWrite(const CallInst &Call) {
   return IsStore(Call) || Callee(Call).startswith("air.atomic_");
 }
 
+/* What the call stores, or null if it is an atomic with a result. */
+static Value *
+StoredValue(const CallInst &Write) {
+  if (!IsStore(Write))
+    return nullptr;
+  if (Callee(Write).startswith("air.atomic_store_"))
+    return Write.getArgOperand(1);
+  return Write.getArgOperand(Callee(Write).contains("_array") ? 3 : 2);
+}
+
+/**
+ * Whether the value is the same in each turn of the loops it is computed in: made of values from outside of them and of
+ * constant memory, as the converter loads a constant buffer again at each use. Depth bounds the search.
+ */
+static bool
+Fixed(const Value *V, const LoopInfo &LI, unsigned Depth = 0) {
+  auto *Def = dyn_cast<Instruction>(V);
+  if (!Def || !LI.getLoopFor(Def->getParent()))
+    return true;
+  auto *Load = dyn_cast<LoadInst>(Def);
+  if (Depth == 16 || isa<PHINode>(Def) || isa<CallBase>(Def) ||
+      (Load ? Load->getPointerAddressSpace() != 2 : Def->mayReadOrWriteMemory()))
+    return false;
+  return all_of(Def->operands(), [&](const Use &Operand) { return Fixed(Operand, LI, Depth + 1); });
+}
+
+/**
+ * Whether the two store one value, as a loop that clears a list of texels does. Then it does not matter which of them
+ * Metal keeps.
+ */
+static bool
+SameValue(const CallInst &A, const CallInst &B, const LoopInfo &LI) {
+  auto *Value = StoredValue(A);
+  return Value && Value == StoredValue(B) && Fixed(Value, LI);
+}
+
 /**
  * Whether the later access cannot start before the read is done, as it uses the read's result. A value that only some
  * ways to it take from the read does not count. Seen breaks cycles.
@@ -519,8 +555,10 @@ NeedlessFences(Function &F, ArrayRef<CallInst *> Fences, unsigned StoreFence, Fu
              any_of(Later.args(), [&](const Use &Operand) { return Uses(Operand, *Access, Seen); });
     };
     if (none_of(AccessesAfter(Access, StoreFence, DL), [&](CallInst *Later) {
-          return !Other(*Later) && !Texture.Different(Slot(Later->getArgOperand(0), DL)) &&
-                 !Texels.Apart(Access, Later);
+          /* Through a view of another format the same value can be other bits. */
+          Slot Target(Later->getArgOperand(0), DL);
+          return !Other(*Later) && !Texture.Different(Target) &&
+                 !(Texture.Same(Target) && SameValue(*Access, *Later, LI)) && !Texels.Apart(Access, Later);
         }))
       Found.push_back(Fence);
   }

@@ -18,10 +18,10 @@ void MarkStoreFence(CallInst *Fence, StoreFence Kind);
 
 /**
  * Drops the marked fences that no other access needs: one stays only if a later access of its kind by the same thread, or
- * an earlier one if the fence is before the store, can name the same texel, or if the pass cannot tell. A read whose
- * result the later access uses needs none. The converter has one after each store or read that such an access can
- * follow (find_store_fences, find_atomic_stores), but most threads take texels of their own, as a downsampler does, and
- * a fence makes the thread wait for the store.
+ * an earlier one if the fence is before the store, can name the same texel, or if the pass cannot tell. A later store of
+ * the same value through the same view needs none, nor does a read whose result the later access uses. The converter
+ * has one after each store or read that such an access can follow (find_store_fences, find_atomic_stores), but most
+ * threads take texels of their own, as a downsampler does, and a fence makes the thread wait for the store.
  *
  * The converter's other fences stay, and a marked one is not needed where one of those follows before the texture's
  * next store or atomic. The marks are removed.
