@@ -1,7 +1,9 @@
 #include "DXBCParser/ShaderBinary.h"
 #include "dxbc_converter.hpp"
 #include "dxbc_instructions.hpp"
+#include <algorithm>
 #include <memory>
+#include <set>
 #include <stack>
 
 using namespace microsoft;
@@ -60,6 +62,154 @@ to_shader_scaler_type(microsoft::D3D10_SB_RESOURCE_RETURN_TYPE type) {
   }
   assert(0 && "invalid D3D10_SB_RESOURCE_RETURN_TYPE");
 };
+
+/* The blocks the same invocation can run next. Each phase of a hull shader has invocations of its own. */
+static std::vector<BasicBlock *>
+successors(const BasicBlock &bb) {
+  return std::visit(
+      patterns{
+          [](const BasicBlockConditionalBranch &to) { return std::vector{to.true_branch, to.false_branch}; },
+          [](const BasicBlockUnconditionalBranch &to) { return std::vector{to.target}; },
+          [](const BasicBlockSwitch &to) {
+            std::vector<BasicBlock *> all{to.case_default};
+            for (auto &[_, body] : to.cases)
+              all.push_back(body);
+            return all;
+          },
+          [](const BasicBlockCall &to) { return std::vector{to.return_point}; },
+          [](const auto &) { return std::vector<BasicBlock *>{}; },
+      },
+      bb.target
+  );
+}
+
+/* Which blocks the same invocation can run after a block. The block is one of them itself if it is in a loop. */
+class Reachable {
+public:
+  bool
+  operator()(const BasicBlock *from, const BasicBlock *to) {
+    auto [found, added] = all.try_emplace(from);
+    if (added)
+      find(from, found->second);
+    return found->second.contains(to);
+  }
+
+private:
+  static void
+  find(const BasicBlock *bb, std::set<const BasicBlock *> &seen) {
+    std::vector<const BasicBlock *> next{bb};
+    while (!next.empty()) {
+      auto from = next.back();
+      next.pop_back();
+      for (auto after : successors(*from))
+        if (seen.insert(after).second)
+          next.push_back(after);
+    }
+  }
+
+  std::map<const BasicBlock *, std::set<const BasicBlock *>> all;
+};
+
+/**
+ * Fences the textures of the stores in the block where the outermost loop around it ends and one of the blocks in later
+ * can follow. Returns whether it did.
+ */
+static bool
+fence_loop_ends(
+    const std::vector<std::unique_ptr<BasicBlock>> &all_bb, const BasicBlock *bb,
+    const std::vector<AtomicDstOperandUAV> &stores, const std::vector<const BasicBlock *> &later, Reachable &reaches
+) {
+  bool fenced = false;
+  for (auto &from : all_bb) {
+    if (!reaches(bb, from.get()) || !reaches(from.get(), bb))
+      continue;
+    for (auto end : successors(*from)) {
+      if (reaches(end, bb) ||
+          std::none_of(later.begin(), later.end(), [&](auto to) { return end == to || reaches(end, to); }))
+        continue;
+      for (auto &dst : stores) {
+        /* A variable index, which only shader model 5.1 has, can have changed when the loop ends. */
+        auto index = std::get_if<uint32_t>(&dst.index);
+        if (!index)
+          continue;
+        fenced = true;
+        if (std::none_of(end->fences.begin(), end->fences.end(), [&](auto &other) {
+              return other.range_id == dst.range_id && std::get<uint32_t>(other.index) == *index;
+            }))
+          end->fences.push_back(dst);
+      }
+    }
+  }
+  return fenced;
+}
+
+/**
+ * Finds the fences that keep a store before a later store or atomic of the same invocation on the texel. A store that
+ * one can follow gets a fence of its own.
+ *
+ * In a vertex, hull, domain or geometry shader a store in a loop has none. For the stores and atomics after the loop
+ * there is one fence where the outermost loop ends, and those in the loop go without: Metal ends the vertex, object
+ * and mesh functions these shaders become after some 20 ms, and a fence in each turn makes a loop of stores take about
+ * three times as long.
+ */
+static void
+find_store_fences(
+    const std::vector<std::unique_ptr<BasicBlock>> &all_bb, D3D10_SB_TOKENIZED_PROGRAM_TYPE shader_type,
+    ShaderInfo &shader_info
+) {
+  using llvm::air::StoreFence;
+  const bool fence_each_turn = shader_type == D3D11_SB_COMPUTE_SHADER || shader_type == D3D10_SB_PIXEL_SHADER;
+  struct Accesses {
+    std::vector<AtomicDstOperandUAV> stores;
+    bool atomic = false;
+    bool atomic_after_store = false;
+  };
+  std::map<uint32_t, std::map<BasicBlock *, Accesses>> textures;
+
+  for (auto &bb : all_bb) {
+    auto accesses = [&](uint32_t range_id) -> Accesses * {
+      auto type = shader_info.uavMap[range_id].resource_type;
+      if (type == ResourceType::NonApplicable)
+        return nullptr;
+      return &textures[range_id][bb.get()];
+    };
+    auto atomic = [&](const std::variant<AtomicDstOperandUAV, AtomicOperandTGSM> &dst) {
+      auto uav = std::get_if<AtomicDstOperandUAV>(&dst);
+      if (auto found = uav ? accesses(uav->range_id) : nullptr) {
+        found->atomic = true;
+        found->atomic_after_store |= !found->stores.empty();
+      }
+    };
+    bb->instructions.for_each(patterns{
+        [&](const InstStoreUAVTyped &store) {
+          if (auto found = accesses(store.dst.range_id))
+            found->stores.push_back(store.dst);
+        },
+        [&](const InstAtomicBinOp &op) { atomic(op.dst); },
+        [&](const InstAtomicImmCmpExchange &op) { atomic(op.dst_resource); },
+        [](const auto &) {},
+    });
+  }
+
+  Reachable reaches;
+  for (auto &[range_id, blocks] : textures) {
+    auto &uav = shader_info.uavMap[range_id];
+    for (auto &[bb, here] : blocks) {
+      if (here.stores.empty())
+        continue;
+      std::vector<const BasicBlock *> later;
+      for (auto &[other, there] : blocks)
+        if ((!there.stores.empty() || there.atomic) && reaches(bb, other))
+          later.push_back(other);
+      if (!fence_each_turn && reaches(bb, bb)) {
+        uav.fenced |= fence_loop_ends(all_bb, bb, here.stores, later, reaches);
+      } else if (here.atomic_after_store || here.stores.size() > 1 || !later.empty()) {
+        bb->store_fences[range_id] = StoreFence::BeforeWrite;
+        uav.fenced = true;
+      }
+    }
+  }
+}
 
 std::vector<std::unique_ptr<BasicBlock>>
 read_control_flow(
@@ -736,6 +886,7 @@ read_control_flow(
     call_targets = new_call_targets;
   }
 
+  find_store_fences(all_bb, sm50_shader->shader_type, shader_info);
   return all_bb;
 }
 

@@ -20,6 +20,7 @@ airconv_src = files([
  'nt/dxbc_converter_base.cpp',
  'nt/dxbc_io_helper.cpp',
  'nt/dxil_converter_base.cpp',
+ 'transforms/drop_texture_fences.cpp',
  'transforms/lower_16bit_texread.cpp',
  'transforms/simdgroup_implicit_membarrier.cpp',
 ])

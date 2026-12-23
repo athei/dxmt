@@ -94,6 +94,9 @@ llvm::Expected<llvm::BasicBlock *> convert_basicblocks(
   for (auto &[current, bb] : visit_order) {
     builder.SetInsertPoint(bb);
 
+    for (auto &texture : current->fences)
+      dxbc.FenceTexture(texture);
+    dxbc.StoreFences = &current->store_fences;
     current->instructions.for_each(dxbc);
 
     if (auto err = std::visit(

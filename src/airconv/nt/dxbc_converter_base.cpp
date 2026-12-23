@@ -1484,6 +1484,15 @@ Converter::operator()(const InstLoadUAVTyped &load) {
 }
 
 void
+Converter::FenceTexture(const AtomicDstOperandUAV &DstOp) {
+  if (res.skip_uav_writes)
+    return;
+  auto Tex = LoadTexture(DstOp);
+  if (Tex && Tex->Texture.memory_access == llvm::air::Texture::acesss_readwrite)
+    air.CreateTextureFence(Tex->Texture, Tex->Handle);
+}
+
+void
 Converter::operator()(const InstStoreUAVTyped &store) {
   using namespace llvm::air;
 
@@ -1533,6 +1542,8 @@ Converter::operator()(const InstStoreUAVTyped &store) {
     Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
 
   air.CreateWrite(Tex->Texture, Tex->Handle, Address, ArrayIndex, nullptr, ir.getInt32(0), Value, Tex->GlobalCoherent);
+  if (auto Fence = StoreFences->find(store.dst.range_id); Fence != StoreFences->end())
+    MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), Fence->second);
 }
 
 llvm::Value *

@@ -30,6 +30,7 @@
 #include "air_samplepos.h"
 #include "air_tessellation.h"
 
+#include "transforms/drop_texture_fences.hpp"
 #include "transforms/lower_16bit_texread.hpp"
 #include "transforms/simdgroup_implicit_membarrier.hpp"
 
@@ -144,6 +145,7 @@ runOptimizationPasses(llvm::Module &M) {
     GlobalCleanupPM.addPass(SimplifyCFGPass(SimplifyCFGOptions().convertSwitchRangeToICmp(true)));
 
     GlobalCleanupPM.addPass(air::Lower16BitTexReadPass());
+    GlobalCleanupPM.addPass(air::DropTextureFencesPass());
     GlobalCleanupPM.addPass(air::SimdgroupImplicitMemBarrierPass());
 
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(GlobalCleanupPM), true /* ? */));

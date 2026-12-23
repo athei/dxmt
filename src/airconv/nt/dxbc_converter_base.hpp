@@ -158,6 +158,9 @@ public:
     );
   }
 
+  void FenceTexture(const AtomicDstOperandUAV &DstOp);
+  const std::map<uint32_t, llvm::air::StoreFence> *StoreFences = nullptr; // of the block that is converted
+
   llvm::Optional<SamplerHandle> LoadSampler(const SrcOperandSampler &SrcOp);
 
   llvm::Optional<BufferResourceHandle> LoadBuffer(const SrcOperandResource &SrcOp);

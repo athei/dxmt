@@ -82,8 +82,8 @@ public:
     auto ResourceKindLogical = air::to_air_resource_type(Iter->second.resource_type);
     auto ResourceKind = air::lowering_texture_1d_to_2d(ResourceKindLogical);
     auto SampleType = air::to_air_sample_type(Iter->second.scaler_type);
-    auto MemoryAccess = Iter->second.written ? (Iter->second.read ? Texture::MemoryAccess::acesss_readwrite
-                                                                  : Texture::MemoryAccess::access_write)
+    auto MemoryAccess = Iter->second.written ? (Iter->second.read_write() ? Texture::MemoryAccess::acesss_readwrite
+                                                                          : Texture::MemoryAccess::access_write)
                                              : Texture::MemoryAccess::access_read;
 
     return TextureDescirptor{Handle,       Metadata,  Iter->second.global_coherent, ResourceKind, ResourceKindLogical,

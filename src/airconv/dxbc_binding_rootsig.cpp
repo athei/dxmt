@@ -253,9 +253,9 @@ public:
     auto ResourceKindLogical = air::to_air_resource_type(UAV.resource_type);
     auto ResourceKind = air::lowering_texture_1d_to_2d(ResourceKindLogical);
     auto SampleType = air::to_air_sample_type(UAV.scaler_type);
-    auto MemoryAccess = UAV.written
-                            ? (UAV.read ? Texture::MemoryAccess::acesss_readwrite : Texture::MemoryAccess::access_write)
-                            : Texture::MemoryAccess::access_read;
+    auto MemoryAccess = UAV.written ? (UAV.read_write() ? Texture::MemoryAccess::acesss_readwrite
+                                                         : Texture::MemoryAccess::access_write)
+                                    : Texture::MemoryAccess::access_read;
     auto [Handle, Metadata] =
         GetTextureDescriptor(Builder, HeapPointer, Index, ResourceKind, UAV.range.lower_bound, DescriptorOffset);
     return TextureDescirptor{Handle,       Metadata,  UAV.global_coherent, ResourceKind, ResourceKindLogical,

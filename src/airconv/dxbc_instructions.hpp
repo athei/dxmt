@@ -25,6 +25,7 @@
 #include <string_view>
 #include <variant>
 #include "packed_variant_list.hpp"
+#include "transforms/drop_texture_fences.hpp"
 
 #define DXASSERT_DXBC(x) assert(x);
 
@@ -846,6 +847,9 @@ public:
   InstructionList instructions;
   BasicBlockTarget target;
   std::string debug_name;
+  /* Set by find_store_fences: the textures whose stores in the block get a fence, and those fenced at its start. */
+  std::map<uint32_t, llvm::air::StoreFence> store_fences;
+  std::vector<AtomicDstOperandUAV> fences;
 
   BasicBlock(const char *name)
       : instructions(), target(BasicBlockUndefined{}), debug_name(name) {}

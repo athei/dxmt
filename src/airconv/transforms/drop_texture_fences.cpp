@@ -1,0 +1,487 @@
+#include "drop_texture_fences.hpp"
+#include "llvm/ADT/PostOrderIterator.h"
+#include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/Analysis/CFG.h"
+#include "llvm/Analysis/LoopInfo.h"
+#include "llvm/Analysis/ScalarEvolution.h"
+#include "llvm/Analysis/ScalarEvolutionExpressions.h"
+#include "llvm/Analysis/ValueTracking.h"
+#include "llvm/IR/CFG.h"
+#include "llvm/IR/Constants.h"
+#include "llvm/IR/InstIterator.h"
+#include "llvm/IR/Instructions.h"
+#include "llvm/IR/IntrinsicInst.h"
+#include "llvm/IR/Module.h"
+#include "llvm/IR/PatternMatch.h"
+#include <map>
+
+namespace llvm::air {
+
+using namespace PatternMatch;
+
+static constexpr const char *StoreFenceMetadata = "dxmt.store_fence";
+
+/* Before an atomic only: the metadata holds a string. */
+void
+MarkStoreFence(CallInst *Fence, StoreFence Kind) {
+  auto &Context = Fence->getContext();
+  SmallVector<Metadata *, 1> Only;
+  if (Kind == StoreFence::BeforeAtomic)
+    Only.push_back(MDString::get(Context, "atomic"));
+  Fence->setMetadata(StoreFenceMetadata, MDNode::get(Context, Only));
+}
+
+static StringRef
+Callee(const CallInst &Call) {
+  auto *F = Call.getCalledFunction();
+  return F ? F->getName() : "";
+}
+
+static bool
+IsStore(const CallInst &Call) {
+  return Callee(Call).startswith("air.write_texture");
+}
+
+/* A store or an atomic. Those of buffers are store instructions and air.atomic.* */
+static bool
+IsWrite(const CallInst &Call) {
+  return IsStore(Call) || Callee(Call).startswith("air.atomic_");
+}
+
+/**
+ * Whether a function the shader calls stores to a texture or does an atomic on one, or may, as through a pointer to a
+ * function. Seen holds the functions already searched.
+ */
+static bool
+WritesTexture(const Function &F, SmallPtrSetImpl<const Function *> &Seen) {
+  if (!Seen.insert(&F).second)
+    return false;
+  return any_of(instructions(F), [&](const Instruction &I) {
+    auto *Call = dyn_cast<CallInst>(&I);
+    if (!Call || isa<IntrinsicInst>(Call))
+      return false;
+    auto *Called = Call->getCalledFunction();
+    return !Called || IsWrite(*Call) || WritesTexture(*Called, Seen);
+  });
+}
+
+/**
+ * Where a texture handle comes from: an argument of the shader and the constant offsets of the loads from the constant
+ * address space that lead to it. A handle with a slot is the same each time it is loaded. One without, such as an
+ * element of a table at a variable index, may be of any texture.
+ */
+struct Slot {
+  const Argument *Root = nullptr;
+  SmallVector<int64_t, 4> Offsets;
+
+  Slot(const Value *Handle, const DataLayout &DL) {
+    while (auto *Load = dyn_cast<LoadInst>(Handle)) {
+      if (Load->getPointerAddressSpace() != 2)
+        return;
+      int64_t Offset = 0;
+      Handle = GetPointerBaseWithConstantOffset(Load->getPointerOperand(), Offset, DL);
+      Offsets.push_back(Offset);
+    }
+    Root = dyn_cast<Argument>(Handle);
+  }
+
+  bool
+  Same(const Slot &Other) const {
+    return Root && Root == Other.Root && Offsets == Other.Offsets;
+  }
+
+  /* Different descriptors are taken for different textures, as the converter takes two UAVs of a shader. */
+  bool
+  Different(const Slot &Other) const {
+    return Root && Other.Root && !Same(Other);
+  }
+};
+
+/* The stores and atomics one thread can run after the store with no other fence of the texture in between. */
+static SmallPtrSet<CallInst *, 8>
+WritesAfter(CallInst *Store, unsigned StoreFence, const DataLayout &DL) {
+  SmallPtrSet<CallInst *, 8> Found;
+  SmallPtrSet<BasicBlock *, 16> Seen;
+  SmallVector<BasicBlock *, 8> Next;
+  Slot Texture(Store->getArgOperand(0), DL);
+
+  auto Scan = [&](BasicBlock &Block, BasicBlock::iterator From) {
+    for (auto &I : make_range(From, Block.end())) {
+      auto *Call = dyn_cast<CallInst>(&I);
+      if (!Call)
+        continue;
+      if (IsWrite(*Call))
+        Found.insert(Call);
+      else if (Callee(*Call).startswith("air.fence_texture") && !Call->getMetadata(StoreFence) &&
+               Texture.Same(Slot(Call->getArgOperand(0), DL)))
+        return;
+    }
+    for (auto *Successor : successors(&Block))
+      if (Seen.insert(Successor).second)
+        Next.push_back(Successor);
+  };
+
+  Scan(*Store->getParent(), std::next(Store->getIterator()));
+  while (!Next.empty()) {
+    auto *Block = Next.pop_back_val();
+    Scan(*Block, Block->begin());
+  }
+  return Found;
+}
+
+namespace {
+class Texels {
+public:
+  Texels(ScalarEvolution &SE, LoopInfo &LI, const DataLayout &DL) : SE(SE), LI(LI), DL(DL) {}
+
+  ~Texels() {
+    for (auto *Element : Elements)
+      Element->eraseFromParent();
+  }
+
+  /* Whether B's texel is another than A's each time B runs after A. */
+  bool
+  Apart(CallInst *A, CallInst *B) {
+    SmallVector<Loop *, 4> Common, Other;
+    for (auto *L = LI.getLoopFor(A->getParent()); L; L = L->getParentLoop())
+      (L->contains(B->getParent()) ? Common : Other).push_back(L);
+    for (auto *L = LI.getLoopFor(B->getParent()); L; L = L->getParentLoop())
+      if (!L->contains(A->getParent()))
+        Other.push_back(L);
+    if (A == B && Common.empty())
+      return false;
+
+    /* The coordinates that stay the same in the loops only one of the two is in. */
+    SmallVector<std::pair<const SCEV *, const SCEV *>, 4> Pairs;
+    for (auto [CoordA, CoordB] : zip(Coordinates(A), Coordinates(B)))
+      if (CoordA && CoordB && FixedIn(CoordA, Other) && FixedIn(CoordB, Other))
+        Pairs.push_back({CoordA, CoordB});
+
+    /* A coordinate differs in one turn of the loops they share. */
+    if (A != B && none_of(Pairs, [&](auto &Pair) { return Unequal(Pair.first, Pair.second); }))
+      return false;
+    /* One that no loop changes differs in any two turns. */
+    if (any_of(Pairs, [&](auto &Pair) {
+          return FixedIn(Pair.first, Common) && FixedIn(Pair.second, Common) && Unequal(Pair.first, Pair.second);
+        }))
+      return true;
+    if (Common.size() == 1 && ApartInEachTurn(Common[0], Pairs))
+      return true;
+    /* Or two turns differ in one of the loops, and a coordinate that only this loop changes differs with it. */
+    return all_of(Common, [&](Loop *L) {
+      return any_of(Pairs, [&](auto &Pair) {
+        auto *StepA = Step(Pair.first, L, Common), *StepB = Step(Pair.second, L, Common);
+        if (!StepA || StepA != StepB)
+          return false;
+        auto *Distance = dyn_cast<SCEVConstant>(SE.getMinusSCEV(Pair.first, Pair.second));
+        return Distance && (Distance->isZero() || Distance->getAPInt().srem(StepA->getAPInt()) != 0);
+      });
+    });
+  }
+
+private:
+  ScalarEvolution &SE;
+  LoopInfo &LI;
+  const DataLayout &DL;
+  std::map<std::pair<Value *, unsigned>, const SCEV *> Components;
+  SmallVector<Instruction *, 8> Elements;
+
+  bool
+  FixedIn(const SCEV *S, ArrayRef<Loop *> Loops) {
+    return all_of(Loops, [&](Loop *L) { return SE.isLoopInvariant(S, L); });
+  }
+
+  /**
+   * What each turn of L adds to the coordinate, a constant, or null where another of the loops changes it as well.
+   * 32 bits come around to a texel again after 2^32 / step turns, or half as many if the two start apart. A thread does
+   * not take that many with a step of 16, and with a longer one the loop has to be known to take fewer.
+   */
+  const SCEVConstant *
+  Step(const SCEV *S, Loop *L, ArrayRef<Loop *> Loops) {
+    auto *Sum = dyn_cast<SCEVAddRecExpr>(S);
+    if (!Sum || Sum->getLoop() != L || !Sum->isAffine())
+      return nullptr;
+    auto *Each = dyn_cast<SCEVConstant>(Sum->getStepRecurrence(SE));
+    if (!Each || Each->isZero())
+      return nullptr;
+    const uint64_t Size = Each->getAPInt().abs().getZExtValue(), Turns = SE.getSmallConstantMaxTripCount(L);
+    if (Size > 16 && (!Turns || Size * Turns > INT32_MAX))
+      return nullptr;
+    for (auto *Outer : Loops)
+      if (Outer != L && !SE.isLoopInvariant(Sum->getStart(), Outer))
+        return nullptr;
+    return Each;
+  }
+
+  /**
+   * Whether a coordinate differs in any two turns of a loop of few turns, told by its value in each. This is for texels
+   * that no fixed step leads to, as the four that FidelityFX SPD takes with `uint2(i & 1, i >> 1) * 8`.
+   */
+  bool
+  ApartInEachTurn(Loop *L, ArrayRef<std::pair<const SCEV *, const SCEV *>> Pairs) {
+    unsigned Turns = SE.getSmallConstantMaxTripCount(L);
+    if (!Turns || Turns > 16)
+      return false;
+    auto In = [&](const SCEV *S, unsigned Turn) {
+      LoopToScevMapT Map;
+      Map[L] = SE.getConstant(APInt(32, Turn));
+      return SCEVLoopAddRecRewriter::rewrite(S, Map, SE);
+    };
+    for (unsigned Later = 1; Later < Turns; Later++)
+      for (unsigned Turn = 0; Turn < Later; Turn++)
+        if (none_of(Pairs, [&](auto &Pair) {
+              auto *First = In(Pair.first, Turn), *Second = In(Pair.second, Later);
+              return SE.isLoopInvariant(First, L) && SE.isLoopInvariant(Second, L) && Unequal(First, Second);
+            }))
+          return false;
+    return true;
+  }
+
+  /* InstCombine writes a sum without a carry as an or, which ScalarEvolution follows only below the lowest set bit. */
+  bool
+  IsSum(Value *V, Value *&A, Value *&B) {
+    return match(V, m_Add(m_Value(A), m_Value(B))) ||
+           (match(V, m_Or(m_Value(A), m_Value(B))) && haveNoCommonBitsSet(A, B, DL));
+  }
+
+  /* ScalarEvolution does not look into the elements a sum takes from a vector, nor out of the loop they are taken
+     in. */
+  const SCEV *
+  Scalar(Value *V) {
+    auto Seen = Components.find({V, 0});
+    if (Seen != Components.end())
+      return Seen->second;
+    Value *A, *B;
+    ConstantInt *At;
+    const SCEV *Found = nullptr;
+    if (match(V, m_ExtractElt(m_Value(A), m_ConstantInt(At))) && !isa<Constant>(A))
+      Found = Component(A, At->getZExtValue());
+    else if (IsSum(V, A, B))
+      Found = SE.getAddExpr(Scalar(A), Scalar(B));
+    if (!Found)
+      Found = SE.getSCEV(V);
+    Components[{V, 0}] = Found;
+    return Found;
+  }
+
+  /**
+   * ScalarEvolution knows no vectors: an element of one that is not followed further is the value that extracts it, or
+   * one that does while the analysis runs. ScalarEvolution takes a value outside a loop for one the loop does not
+   * change, so an extract after the loop V is in does not stand for V.
+   */
+  const SCEV *
+  Element(Value *V, unsigned I) {
+    auto *Def = dyn_cast<Instruction>(V);
+    auto *Home = Def ? LI.getLoopFor(Def->getParent()) : nullptr;
+    for (auto *User : V->users())
+      if (match(User, m_ExtractElt(m_Specific(V), m_SpecificInt(I))) &&
+          LI.getLoopFor(cast<Instruction>(User)->getParent()) == Home)
+        return SE.getSCEV(User);
+    auto &Block = Def ? *Def->getParent() : cast<Argument>(V)->getParent()->getEntryBlock();
+    auto *Before = Def && !isa<PHINode>(Def) ? Def->getNextNode() : &*Block.getFirstInsertionPt();
+    Elements.push_back(
+        ExtractElementInst::Create(V, ConstantInt::get(Type::getInt32Ty(V->getContext()), I), "", Before)
+    );
+    return SE.getSCEV(Elements.back());
+  }
+
+  const SCEV *
+  Component(Value *V, unsigned I) {
+    auto Seen = Components.find({V, I});
+    if (Seen != Components.end())
+      return Seen->second;
+    auto *Found = Follow(V, I);
+    Components[{V, I}] = Found;
+    return Found;
+  }
+
+  const SCEV *
+  Follow(Value *V, unsigned I) {
+    if (auto *C = dyn_cast<Constant>(V)) {
+      auto *Element = C->getAggregateElement(I);
+      return Element ? SE.getSCEV(Element) : nullptr;
+    }
+    Value *A, *B;
+    ConstantInt *At;
+    if (match(V, m_InsertElt(m_Value(A), m_Value(B), m_ConstantInt(At))))
+      return At->equalsInt(I) ? Scalar(B) : Component(A, I);
+    if (auto *Shuffle = dyn_cast<ShuffleVectorInst>(V)) {
+      int From = Shuffle->getMaskValue(I);
+      int Size = cast<FixedVectorType>(Shuffle->getOperand(0)->getType())->getNumElements();
+      if (From < 0)
+        return nullptr;
+      return From < Size ? Component(Shuffle->getOperand(0), From) : Component(Shuffle->getOperand(1), From - Size);
+    }
+    bool Sum = IsSum(V, A, B);
+    if (Sum || match(V, m_Mul(m_Value(A), m_Value(B))) || match(V, m_Shl(m_Value(A), m_Value(B)))) {
+      auto *Left = Component(A, I), *Right = Component(B, I);
+      if (!Left || !Right)
+        return nullptr;
+      if (Sum)
+        return SE.getAddExpr(Left, Right);
+      if (cast<BinaryOperator>(V)->getOpcode() == Instruction::Mul)
+        return SE.getMulExpr(Left, Right);
+      /* InstCombine writes a product with a power of two as a shift. */
+      if (auto *Bits = dyn_cast<SCEVConstant>(Right); Bits && Bits->getAPInt().ult(32))
+        return SE.getMulExpr(Left, SE.getConstant(APInt(32, 1) << Bits->getAPInt()));
+    }
+    if (auto *Masked = LowBits(V, I))
+      return Masked;
+    return Element(V, I);
+  }
+
+  /**
+   * LowBits and Unequal are for a thread that takes its texels from masked coordinates, as FidelityFX SPD does with
+   * `group * 32 | (x & 31)` and `group * 32 | ((x + 16) & 31)`.
+   *
+   * LowBits is an element of x & (2^n - 1), as ScalarEvolution writes that of a scalar, or of an or with bits above it.
+   * IsSum does not see such an or where another element of the vector is unused.
+   */
+  const SCEV *
+  LowBits(Value *V, unsigned I) {
+    Value *A, *B;
+    if (match(V, m_Or(m_Value(A), m_Value(B)))) {
+      auto *Left = Component(A, I), *Right = Component(B, I);
+      auto Below = [&](const SCEV *Low, const SCEV *High) {
+        return SE.getUnsignedRangeMax(Low).getActiveBits() <= SE.GetMinTrailingZeros(High);
+      };
+      if (Left && Right && (Below(Left, Right) || Below(Right, Left)))
+        return SE.getAddExpr(Left, Right);
+    } else if (match(V, m_And(m_Value(A), m_Value(B)))) {
+      auto *Left = Component(A, I);
+      auto *Mask = dyn_cast_or_null<SCEVConstant>(Component(B, I));
+      if (Left && Mask && Mask->getAPInt().isMask() && !Mask->getAPInt().isAllOnes())
+        return SE.getZeroExtendExpr(
+            SE.getTruncateExpr(Left, IntegerType::get(V->getContext(), Mask->getAPInt().countTrailingOnes())),
+            Mask->getType()
+        );
+    }
+    return nullptr;
+  }
+
+  /* Whether the values are a constant other than 0 apart, or equal but for low bits of values that are. */
+  bool
+  Unequal(const SCEV *A, const SCEV *B) {
+    auto *Distance = SE.getMinusSCEV(A, B);
+    if (auto *C = dyn_cast<SCEVConstant>(Distance))
+      return !C->isZero();
+    auto *Sum = dyn_cast<SCEVAddExpr>(Distance);
+    if (!Sum || Sum->getNumOperands() != 2)
+      return false;
+    const SCEVZeroExtendExpr *Low[2] = {};
+    for (auto *Part : Sum->operands()) {
+      auto *Negative = dyn_cast<SCEVMulExpr>(Part);
+      if (Negative && Negative->getNumOperands() == 2 && Negative->getOperand(0)->isAllOnesValue())
+        Low[1] = dyn_cast<SCEVZeroExtendExpr>(Negative->getOperand(1));
+      else
+        Low[0] = dyn_cast<SCEVZeroExtendExpr>(Part);
+    }
+    return Low[0] && Low[1] && Low[0]->getOperand()->getType() == Low[1]->getOperand()->getType() &&
+           Unequal(Low[0]->getOperand(), Low[1]->getOperand());
+  }
+
+  /**
+   * The index the shader gives for a typed buffer. The converter adds the view's first element, the low half of the
+   * metadata after the handle, and passes -1 for an index past the view, where there is no texel. Two accesses through
+   * one register have the same first element, so they are on the same texel only if their indices are equal.
+   */
+  Value *
+  ElementIndex(const Value *Handle, Value *Position) {
+    Value *Inside, *A, *B, *Metadata;
+    if (match(Position, m_Select(m_Value(), m_Value(Inside), m_AllOnes())))
+      Position = Inside;
+    if (!IsSum(Position, A, B))
+      return Position;
+    Slot Texture(Handle, DL);
+    auto IsFirst = [&](Value *V) {
+      if (!match(V, m_Trunc(m_Value(Metadata))) || !isa<LoadInst>(Metadata) || !Texture.Root)
+        return false;
+      Slot Other(Metadata, DL);
+      if (!Other.Root)
+        return false;
+      Other.Offsets[0] -= sizeof(uint64_t);
+      return Other.Same(Texture);
+    };
+    return IsFirst(B) ? A : IsFirst(A) ? B : Position;
+  }
+
+  /**
+   * The coordinates of a store or an atomic and, of an array, its layer, which AIRBuilder::CreateWrite, CreateAtomicRMW
+   * and CreateAtomicCmpXchg pass right after the handle. Null is one the analysis does not follow.
+   */
+  SmallVector<const SCEV *, 4>
+  Coordinates(CallInst *Write) {
+    SmallVector<const SCEV *, 4> All;
+    auto *Position = Write->getArgOperand(1);
+    if (Callee(*Write).contains("_texture_buffer"))
+      Position = ElementIndex(Write->getArgOperand(0), Position);
+    if (auto *Vector = dyn_cast<FixedVectorType>(Position->getType()))
+      for (unsigned I = 0; I < Vector->getNumElements(); I++)
+        All.push_back(Component(Position, I));
+    else
+      All.push_back(Scalar(Position));
+    if (auto *Layer = Write->getArgOperand(2); Layer->getType()->isIntegerTy())
+      All.push_back(Scalar(Layer));
+    return All;
+  }
+};
+} // namespace
+
+static SmallVector<CallInst *, 8>
+NeedlessFences(Function &F, ArrayRef<CallInst *> Fences, unsigned StoreFence, FunctionAnalysisManager &AM) {
+  SmallPtrSet<const Function *, 8> Seen;
+  for (auto &I : instructions(F)) {
+    auto *Call = dyn_cast<CallInst>(&I);
+    if (!Call || isa<IntrinsicInst>(Call))
+      continue;
+    /* Which texels a function of the module writes is not followed. */
+    auto *Called = Call->getCalledFunction();
+    if (!Called || WritesTexture(*Called, Seen))
+      return {};
+  }
+  auto &LI = AM.getResult<LoopAnalysis>(F);
+  /* An irreducible cycle is no loop to LoopInfo. */
+  ReversePostOrderTraversal<Function *> Order(&F);
+  if (containsIrreducibleCFG<BasicBlock *>(Order, LI))
+    return {};
+
+  auto &DL = F.getParent()->getDataLayout();
+  Texels Texels(AM.getResult<ScalarEvolutionAnalysis>(F), LI, DL);
+  SmallVector<CallInst *, 8> Found;
+  for (auto *Fence : Fences) {
+    auto *Store = dyn_cast_or_null<CallInst>(Fence->getPrevNonDebugInstruction());
+    if (!Store || !IsStore(*Store) || Store->getArgOperand(0) != Fence->getArgOperand(0))
+      continue;
+    Slot Texture(Store->getArgOperand(0), DL);
+    bool AtomicsOnly = Fence->getMetadata(StoreFence)->getNumOperands() != 0;
+    if (none_of(WritesAfter(Store, StoreFence, DL), [&](CallInst *Later) {
+          return !(AtomicsOnly && IsStore(*Later)) && !Texture.Different(Slot(Later->getArgOperand(0), DL)) &&
+                 !Texels.Apart(Store, Later);
+        }))
+      Found.push_back(Fence);
+  }
+  return Found;
+}
+
+PreservedAnalyses
+DropTextureFencesPass::run(Function &F, FunctionAnalysisManager &AM) {
+  auto StoreFence = F.getContext().getMDKindID(StoreFenceMetadata);
+  SmallVector<CallInst *, 8> Fences;
+  for (auto &I : instructions(F))
+    if (I.getMetadata(StoreFence))
+      Fences.push_back(cast<CallInst>(&I));
+  if (Fences.empty())
+    return PreservedAnalyses::all();
+
+  auto Needless = NeedlessFences(F, Fences, StoreFence, AM);
+  for (auto *Fence : Fences)
+    Fence->setMetadata(StoreFence, nullptr);
+  for (auto *Fence : Needless)
+    Fence->eraseFromParent();
+
+  PreservedAnalyses Preserved;
+  Preserved.preserveSet<CFGAnalyses>();
+  return Preserved;
+}
+
+} // namespace llvm::air

@@ -52,11 +52,19 @@ struct UnorderedAccessViewInfo {
   bool global_coherent = false;
   bool rasterizer_order = false;
   bool with_counter = false;
+  /**
+   * The converter puts a texture fence between two accesses of one thread (find_store_fences). Metal can keep the first
+   * of two stores to a texel, or lose a store before an atomic, without it. Typed buffers need it too.
+   */
+  bool fenced = false;
 
   uint32_t structure_stride = 0;
   uint32_t arg_index;
   uint32_t arg_metadata_index;
   uint32_t arg_counter_index;
+
+  /* Only a read_write texture has a fence. */
+  bool read_write() const { return read || fenced; }
 };
 struct ConstantBufferInfo {
   ResourceRange range;
