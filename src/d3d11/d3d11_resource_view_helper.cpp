@@ -182,7 +182,8 @@ InitializeAndNormalizeViewDescriptor(
   case D3D_SRV_DIMENSION_TEXTURECUBE: {
     if (~ViewDesc.TextureCube.MipLevels == 0)
       ViewDesc.TextureCube.MipLevels = MiplevelCount - ViewDesc.TextureCube.MostDetailedMip;
-    if (TextureType == WMTTextureTypeCube || TextureType == WMTTextureTypeCubeArray) {
+    if (TextureType == WMTTextureTypeCube || TextureType == WMTTextureTypeCubeArray ||
+        TextureType == WMTTextureType2DArray) {
       Descriptor.type = WMTTextureTypeCube;
       Descriptor.format = metal_format.PixelFormat;
       Descriptor.firstMiplevel = ViewDesc.TextureCube.MostDetailedMip;
@@ -194,13 +195,13 @@ InitializeAndNormalizeViewDescriptor(
     break;
   }
   case D3D_SRV_DIMENSION_TEXTURECUBEARRAY: {
-    D3D11_ASSERT((ViewDesc.TextureCubeArray.First2DArrayFace % 6) == 0);
-    D3D11_ASSERT((ArraySize % 6) == 0);
+    D3D11_ASSERT(TextureType == WMTTextureType2DArray || (ViewDesc.TextureCubeArray.First2DArrayFace % 6) == 0);
     if (~ViewDesc.TextureCubeArray.MipLevels == 0)
       ViewDesc.TextureCubeArray.MipLevels = MiplevelCount - ViewDesc.TextureCubeArray.MostDetailedMip;
     if (~ViewDesc.TextureCubeArray.NumCubes == 0)
       ViewDesc.TextureCubeArray.NumCubes = (ArraySize - ViewDesc.TextureCubeArray.First2DArrayFace) / 6;
-    if (TextureType == WMTTextureTypeCube || TextureType == WMTTextureTypeCubeArray) {
+    if (TextureType == WMTTextureTypeCube || TextureType == WMTTextureTypeCubeArray ||
+        TextureType == WMTTextureType2DArray) {
       Descriptor.type = WMTTextureTypeCubeArray;
       Descriptor.format = metal_format.PixelFormat;
       Descriptor.firstMiplevel = ViewDesc.TextureCubeArray.MostDetailedMip;
@@ -665,6 +666,8 @@ struct ViewResourceInfo {
   /* array size, or the depth of a 3D texture */
   UINT layers;
   UINT bind_flags;
+  /* created with D3D11_RESOURCE_MISC_TEXTURECUBE, which cube views need */
+  bool cube;
 };
 
 bool
@@ -675,25 +678,26 @@ GetViewResourceInfo(ID3D11Resource *pResource, ViewResourceInfo &Info) {
   case D3D11_RESOURCE_DIMENSION_BUFFER: {
     D3D11_BUFFER_DESC desc;
     resource->GetDesc(&desc);
-    Info = {Info.dimension, DXGI_FORMAT_UNKNOWN, 1, 1, desc.BindFlags};
+    Info = {Info.dimension, DXGI_FORMAT_UNKNOWN, 1, 1, desc.BindFlags, false};
     return true;
   }
   case D3D11_RESOURCE_DIMENSION_TEXTURE1D: {
     D3D11_TEXTURE1D_DESC desc;
     resource->GetDesc(&desc);
-    Info = {Info.dimension, desc.Format, desc.MipLevels, desc.ArraySize, desc.BindFlags};
+    Info = {Info.dimension, desc.Format, desc.MipLevels, desc.ArraySize, desc.BindFlags, false};
     return true;
   }
   case D3D11_RESOURCE_DIMENSION_TEXTURE2D: {
     D3D11_TEXTURE2D_DESC desc;
     resource->GetDesc(&desc);
-    Info = {Info.dimension, desc.Format, desc.MipLevels, desc.ArraySize, desc.BindFlags};
+    Info = {Info.dimension, desc.Format, desc.MipLevels, desc.ArraySize, desc.BindFlags,
+            (desc.MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) != 0};
     return true;
   }
   case D3D11_RESOURCE_DIMENSION_TEXTURE3D: {
     D3D11_TEXTURE3D_DESC desc;
     resource->GetDesc(&desc);
-    Info = {Info.dimension, desc.Format, desc.MipLevels, desc.Depth, desc.BindFlags};
+    Info = {Info.dimension, desc.Format, desc.MipLevels, desc.Depth, desc.BindFlags, false};
     return true;
   }
   default:
@@ -874,12 +878,16 @@ ValidateViewDescription(ID3D11Resource *pResource, const D3D11_SHADER_RESOURCE_V
     break;
   }
   case D3D11_SRV_DIMENSION_TEXTURECUBE: {
+    if (!info.cube)
+      return E_INVALIDARG;
     auto &v = pDesc->TextureCube;
     dimension = D3D11_RESOURCE_DIMENSION_TEXTURE2D;
     range = {v.MostDetailedMip, ResolveCount(v.MipLevels, v.MostDetailedMip, info.mip_levels), 0, 6};
     break;
   }
   case D3D11_SRV_DIMENSION_TEXTURECUBEARRAY: {
+    if (!info.cube)
+      return E_INVALIDARG;
     auto &v = pDesc->TextureCubeArray;
     UINT cubes = v.NumCubes;
     if (cubes == ~0u && v.First2DArrayFace < info.layers)

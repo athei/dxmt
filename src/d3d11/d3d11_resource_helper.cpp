@@ -432,9 +432,15 @@ CreateMTLTextureDescriptorInternal(
     break;
   case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
     if (MiscFlags & D3D11_RESOURCE_MISC_TEXTURECUBE) {
-      D3D11_ASSERT(ArraySize / 6);
-      D3D11_ASSERT((ArraySize % 6) == 0);
-      if ((ArraySize / 6) > 1) {
+      // D3D11.3 5.3.8: six square faces
+      if (ArraySize < 6 || Width != Height)
+        return E_INVALIDARG;
+      if (ArraySize % 6) {
+        // D3D11 keeps the layers past the last whole cube, which a Metal cube
+        // texture cannot hold; cube views take whole cubes from the array
+        pDescOut->type = WMTTextureType2DArray;
+        pDescOut->array_length = ArraySize;
+      } else if ((ArraySize / 6) > 1) {
         pDescOut->type = WMTTextureTypeCubeArray;
         pDescOut->array_length = ArraySize / 6;
       } else {
