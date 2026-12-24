@@ -23,6 +23,7 @@ airconv_src = files([
  'transforms/drop_texture_fences.cpp',
  'transforms/lower_16bit_texread.cpp',
  'transforms/simdgroup_implicit_membarrier.cpp',
+ 'transforms/skip_writes.cpp',
 ])
 
 airconv_cli_src = files(['airconv_cli.cpp'])

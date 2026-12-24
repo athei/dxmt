@@ -33,6 +33,7 @@
 #include "transforms/drop_texture_fences.hpp"
 #include "transforms/lower_16bit_texread.hpp"
 #include "transforms/simdgroup_implicit_membarrier.hpp"
+#include "transforms/skip_writes.hpp"
 
 using namespace llvm;
 
@@ -147,6 +148,7 @@ runOptimizationPasses(llvm::Module &M) {
     GlobalCleanupPM.addPass(air::Lower16BitTexReadPass());
     GlobalCleanupPM.addPass(air::DropTextureFencesPass());
     GlobalCleanupPM.addPass(air::KeepReadsInLoopsPass());
+    GlobalCleanupPM.addPass(air::SkipWritesPass());
     GlobalCleanupPM.addPass(air::SimdgroupImplicitMemBarrierPass());
 
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(GlobalCleanupPM), true /* ? */));
