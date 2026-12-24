@@ -371,7 +371,13 @@ public:
   friend class MTLD3D11DeviceContext;
   MTLD3D11RasterizerState(MTLD3D11Device *device,
                           const D3D11_RASTERIZER_DESC2 *desc)
-      : ManagedDeviceChild<IMTLD3D11RasterizerState>(device), desc_(*desc), d3d10_(this) {}
+      : ManagedDeviceChild<IMTLD3D11RasterizerState>(device), desc_(*desc), d3d10_(this) {
+    uav_only_sample_count_ = std::max(1u, desc_.ForcedSampleCount);
+    while (uav_only_sample_count_ > 1 && !device->GetMTLDevice().supportsTextureSampleCount(uav_only_sample_count_))
+      uav_only_sample_count_ /= 2;
+    if (uav_only_sample_count_ < desc_.ForcedSampleCount)
+      WARN("ForcedSampleCount ", desc_.ForcedSampleCount, " is not supported, using ", uav_only_sample_count_);
+  }
   ~MTLD3D11RasterizerState() {};
 
   HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid,
@@ -502,9 +508,10 @@ public:
 
   bool IsScissorEnabled() { return desc_.ScissorEnable; }
 
-  uint32_t UAVOnlySampleCount() { return std::max(1u, desc_.ForcedSampleCount); }
+  uint32_t UAVOnlySampleCount() { return uav_only_sample_count_; }
 
 private:
+  uint32_t uav_only_sample_count_;
   const D3D11_RASTERIZER_DESC2 desc_;
   MTLD3D10RasterizerState d3d10_;
 };

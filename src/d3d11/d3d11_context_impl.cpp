@@ -3582,6 +3582,7 @@ public:
         }
         state_.Rasterizer.RasterizerState = expected.ptr();
         dirty_state.set(DirtyState::RasterizerState);
+        EndPassOfOtherSampleCount();
       } else {
         ERR("RSSetState: invalid ID3D11RasterizerState object.");
       }
@@ -3597,7 +3598,26 @@ public:
       }
       state_.Rasterizer.RasterizerState = nullptr;
       dirty_state.set(DirtyState::RasterizerState);
+      EndPassOfOtherSampleCount();
     }
+  }
+
+  /* A pass without targets has the rasterizer state's sample count */
+  void
+  EndPassOfOtherSampleCount() {
+    switch (cmdbuf_state) {
+    case CommandBufferState::RenderEncoderActive:
+    case CommandBufferState::RenderPipelineReady:
+    case CommandBufferState::TessellationRenderPipelineReady:
+    case CommandBufferState::GeometryRenderPipelineReady:
+      break;
+    default:
+      return;
+    }
+    IMTLD3D11RasterizerState *state =
+        state_.Rasterizer.RasterizerState ? state_.Rasterizer.RasterizerState : default_rasterizer_state;
+    if (pass_uav_only_ && state->UAVOnlySampleCount() != pass_sample_count_)
+      InvalidateCurrentPass();
   }
 
   void
@@ -5189,6 +5209,8 @@ public:
 
       pass_rectangles_ = 0;
       pass_uavs_ = false;
+      pass_uav_only_ = uav_only;
+      pass_sample_count_ = sample_count;
 
       EmitST([rtvs = std::move(rtvs), dsv = std::move(dsv_info), effective_render_target, uav_only,
             keep_apart = std::exchange(pass_full_, false),
@@ -5369,6 +5391,8 @@ public:
       Desc.GSStripTopology = false;
     }
     Desc.IndexBufferFormat = GetIndexBufferFormat<IndexedDraw>();
+    /* 1 in a pass without targets, whatever its count: with that count the pixel shader would run once per sample if it
+       writes memory */
     Desc.SampleCount = state_.OutputMerger.SampleCount;
     Desc.ShaderDepthBias = UseShaderDepthBias(Desc);
   }
@@ -5958,6 +5982,9 @@ protected:
   uint32_t pass_rectangles_ = 0;
   bool pass_uavs_ = false;
   bool pass_full_ = false;
+  /* The sample count of the last render pass, and whether it had no targets, so that the count is the rasterizer state's */
+  uint32_t pass_sample_count_ = 1;
+  bool pass_uav_only_ = false;
   /* ShaderDepthBias of the last pipeline */
   bool shader_depth_bias_ = false;
   /* IndexBufferFormat of the last tessellation or geometry pipeline: their

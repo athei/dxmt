@@ -20,6 +20,7 @@ DEFINE_COM_INTERFACE("03629ed8-bcdd-4582-8997-3817209a34f4",
      value of one DepthBias unit */
   virtual void SetupShaderDepthBias(float bias[4], float depth_bias_unit) = 0;
   virtual bool IsScissorEnabled() = 0;
+  /* the sample count of a pass without targets: ForcedSampleCount, or the most the GPU has below it */
   virtual uint32_t UAVOnlySampleCount() = 0;
 };
 
