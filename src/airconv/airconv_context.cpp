@@ -32,6 +32,7 @@
 
 #include "transforms/drop_texture_fences.hpp"
 #include "transforms/lower_16bit_texread.hpp"
+#include "transforms/release_in_loop.hpp"
 #include "transforms/simdgroup_implicit_membarrier.hpp"
 #include "transforms/skip_writes.hpp"
 
@@ -150,6 +151,8 @@ runOptimizationPasses(llvm::Module &M) {
     GlobalCleanupPM.addPass(air::KeepReadsInLoopsPass());
     GlobalCleanupPM.addPass(air::SkipWritesPass());
     GlobalCleanupPM.addPass(air::SimdgroupImplicitMemBarrierPass());
+    /* Last, so that nothing takes the release out of the loop again. */
+    GlobalCleanupPM.addPass(air::ReleaseInLoopPass());
 
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(GlobalCleanupPM), true /* ? */));
   }
