@@ -16,6 +16,11 @@ endif
 
 winemetal_unix_ld_args = [
   '-Wl,-install_name,@rpath/winemetal.so',
+  # What Wine looks up, and nothing else: another library of the process may
+  # link another version of LLVM, and dyld gives every library the first
+  # definition of a weak symbol that any of them exports
+  '-Wl,-exported_symbol,___wine_unix_call_funcs',
+  '-Wl,-exported_symbol,___wine_unix_call_wow64_funcs',
   winemac_so, ntdll_so,
   '-weak_framework', 'CoreFoundation', '-weak_framework', 'Metal',
   '-framework', 'MetalFX', '-weak_framework', 'Foundation',
