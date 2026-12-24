@@ -255,6 +255,8 @@ public:
     sample_buffer_ = device.newCounterSampleBuffer(num_samples, true);
   }
 
+  void setCommandBuffer(WMT::CommandBuffer) {}
+
   ~TimestampReadbackSBuf() {
     // TODO: small_vector opt
     std::vector<uint64_t> results(num_samples_);
@@ -286,6 +288,12 @@ public:
       queries_(std::move(queries)),
       num_samples_(num_samples),
       cmdbuf_(cmdbuf) {}
+
+  /* The one that ends last, where the commands take several */
+  void
+  setCommandBuffer(WMT::CommandBuffer cmdbuf) {
+    cmdbuf_ = cmdbuf;
+  }
 
   ~TimestampReadbackCBuf() {
     // TODO: small_vector opt

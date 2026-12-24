@@ -1394,9 +1394,13 @@ ArgumentEncodingContext::$$setEncodingContext(uint64_t seq_id, uint64_t frame_id
 }
 
 constexpr unsigned kEncoderOptimizerThreshold = 64;
+constexpr unsigned kCommandBufferEncoders = 4096;
 
 QueryReadbacks
-ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id) {
+ArgumentEncodingContext::flushCommands(
+    WMT::Reference<WMT::CommandBuffer> &cmdbuf, std::vector<WMT::Reference<WMT::CommandBuffer>> &parts, uint64_t seqId,
+    uint64_t event_seq_id
+) {
   assert(!encoder_current);
 
   unsigned encoder_count = encoder_count_;
@@ -1463,6 +1467,13 @@ ArgumentEncodingContext::flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId
   readbacks.timestamp = timestamp_state_.flush(cmdbuf);
 
   while (encoder_index) {
+    if (encoder_index != encoder_count && (encoder_count - encoder_index) % kCommandBufferEncoders == 0) {
+      cmdbuf.commit();
+      parts.push_back(std::move(cmdbuf));
+      cmdbuf = queue_.newCommandBuffer();
+      if (readbacks.timestamp)
+        readbacks.timestamp->setCommandBuffer(cmdbuf);
+    }
     auto current = encoders[encoder_count - encoder_index];
     switch (current->type) {
     case EncoderType::Render: {

@@ -1108,7 +1108,12 @@ public:
   
   AllocatedTempBufferSlice allocateTempBuffer1(size_t size, size_t alignment);
 
-  QueryReadbacks flushCommands(WMT::CommandBuffer cmdbuf, uint64_t seqId, uint64_t event_seq_id);
+  /* Metal fails a command buffer with too many encoders for want of memory. Full ones are committed and go into parts,
+     in order, and cmdbuf is the last one then, which is left to the caller */
+  QueryReadbacks flushCommands(
+      WMT::Reference<WMT::CommandBuffer> &cmdbuf, std::vector<WMT::Reference<WMT::CommandBuffer>> &parts,
+      uint64_t seqId, uint64_t event_seq_id
+  );
 
   uint64_t currentSeqId() {return seq_id_;}
 

@@ -106,7 +106,7 @@ public:
   }
 
   void
-  encode(WMT::CommandBuffer cmdbuf, ArgumentEncodingContext &enc) {
+  encode(ArgumentEncodingContext &enc) {
     enc.$$setEncodingContext(
       chunk_id,
       frame_
@@ -114,9 +114,8 @@ public:
     auto& statistics = enc.currentFrameStatistics();
     auto t0 = clock::now();
     list_enc.execute(enc);
-    attached_cmdbuf = cmdbuf;
     auto t1 = clock::now();
-    readback = enc.flushCommands(cmdbuf, chunk_id, chunk_event_id);
+    readback = enc.flushCommands(attached_cmdbuf, attached_cmdbuf_parts, chunk_id, chunk_event_id);
     auto t2 = clock::now();
     statistics.encode_prepare_interval += (t1 - t0);
     statistics.encode_flush_interval += (t2 - t1);
@@ -131,8 +130,10 @@ public:
 
 private:
   CommandQueue *queue;
+  /* The last command buffer, and those before it if the commands take several */
   WMT::Reference<WMT::CommandBuffer> attached_cmdbuf;
-  
+  std::vector<WMT::Reference<WMT::CommandBuffer>> attached_cmdbuf_parts;
+
   CommandList<ArgumentEncodingContext> list_enc;
   AllocationRefTracking ref_tracker;
 
@@ -147,6 +148,7 @@ public:
     readback = {};
     list_enc.reset();
     ref_tracker.clear();
+    attached_cmdbuf_parts.clear();
     attached_cmdbuf = nullptr;
   }
 };
@@ -159,6 +161,8 @@ private:
   uint32_t EncodingThread();
 
   uint32_t WaitForFinishThread();
+
+  void FinishCommandBuffer(WMT::CommandBuffer cmdbuf, uint64_t frame);
 
   std::atomic_uint64_t ready_for_encode = 1; // we start from 1, so 0 is always coherent
   std::atomic_uint64_t ready_for_commit = 1;
@@ -205,6 +209,11 @@ public:
   CommandQueue(WMT::Device device);
 
   ~CommandQueue();
+
+  WMT::CommandBuffer
+  newCommandBuffer() {
+    return commandQueue.commandBuffer();
+  }
 
   CommandChunk *
   CurrentChunk() {

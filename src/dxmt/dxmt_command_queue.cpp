@@ -165,8 +165,8 @@ CommandQueue::CommitChunkInternal(CommandChunk &chunk, uint64_t seq) {
   if (chunk.resource_initializer_event_id) {
     cmdbuf.encodeWaitForEvent(initializer.event(), chunk.resource_initializer_event_id);
   }
-  chunk.encode(chunk.attached_cmdbuf, this->argument_encoding_ctx);
-  cmdbuf.commit();
+  chunk.encode(this->argument_encoding_ctx);
+  chunk.attached_cmdbuf.commit();
 
   ready_for_commit.fetch_add(1, std::memory_order_release);
   ready_for_commit.notify_one();
@@ -192,6 +192,21 @@ CommandQueue::EncodingThread() {
   return 0;
 }
 
+void
+CommandQueue::FinishCommandBuffer(WMT::CommandBuffer cmdbuf, uint64_t frame) {
+  if (cmdbuf.status() <= WMTCommandBufferStatusScheduled) {
+    cmdbuf.waitUntilCompleted();
+  }
+  if (cmdbuf.status() == WMTCommandBufferStatusError) {
+    ERR("Device error at frame ", frame, ": ", cmdbuf.error().description().getUTF8String());
+  }
+  if (auto logs = cmdbuf.logs()) {
+    for (auto &log : logs.elements()) {
+      ERR("Frame ", frame, ": ", log.description().getUTF8String());
+    }
+  }
+}
+
 uint32_t
 CommandQueue::WaitForFinishThread() {
   env::setThreadName("dxmt-finish-thread");
@@ -202,17 +217,9 @@ CommandQueue::WaitForFinishThread() {
     if (stopped.load())
       break;
     auto &chunk = chunks[internal_seq % kCommandChunkCount];
-    if (chunk.attached_cmdbuf.status() <= WMTCommandBufferStatusScheduled) {
-      chunk.attached_cmdbuf.waitUntilCompleted();
-    }
-    if (chunk.attached_cmdbuf.status() == WMTCommandBufferStatusError) {
-      ERR("Device error at frame ", chunk.frame_, ": ", chunk.attached_cmdbuf.error().description().getUTF8String());
-    }
-    if (auto logs = chunk.attached_cmdbuf.logs()) {
-      for (auto &log : logs.elements()) {
-        ERR("Frame ", chunk.frame_, ": ", log.description().getUTF8String());
-      }
-    }
+    for (auto &part : chunk.attached_cmdbuf_parts)
+      FinishCommandBuffer(part, chunk.frame_);
+    FinishCommandBuffer(chunk.attached_cmdbuf, chunk.frame_);
 
     if (chunk.signal_frame_latency_fence_ != ~0ull)
       frame_latency_fence_.signal(chunk.signal_frame_latency_fence_);
