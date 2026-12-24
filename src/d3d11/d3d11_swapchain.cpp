@@ -716,6 +716,13 @@ public:
 
   HRESULT
   ResizeBuffersBase(UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT Format, UINT Flags) {
+    // Neither the waitable object nor tearing can be turned on or off after
+    // creation
+    constexpr UINT PreserveFlags =
+        DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    if ((desc_.Flags ^ Flags) & PreserveFlags)
+      return E_INVALIDARG;
+
     if (BufferCount)
       desc_.BufferCount = BufferCount;
     extra_backbuffers_.clear();
@@ -738,7 +745,7 @@ public:
     // d2d1 accepts a GDI-compatible target only on such a texture. Once set,
     // the flag stays in desc_.Flags (GetDesc reports it) and on the back
     // buffers, so a resize that passes 0 keeps both in agreement.
-    desc_.Flags |= Flags & DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE;
+    desc_.Flags = Flags | (desc_.Flags & DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE);
     if (desc_.Flags & DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE)
       backbuffer_desc_.MiscFlags |= D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
 
