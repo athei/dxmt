@@ -5676,15 +5676,17 @@ public:
       });
     }
     dirty_state.clrAll();
+    // the pixel shader's last: what it shares with an earlier stage of its draw would else look like that stage's use
+    // after an earlier draw's fragments, for which no barrier exists in a pass (resolveRenderPassBarrier)
     if (cmdbuf_state == CommandBufferState::TessellationRenderPipelineReady) {
       UploadShaderStageResourceBinding<PipelineStage::Vertex, PipelineKind::Tessellation>();
-      UploadShaderStageResourceBinding<PipelineStage::Pixel, PipelineKind::Tessellation>();
       UploadShaderStageResourceBinding<PipelineStage::Hull, PipelineKind::Tessellation>();
       UploadShaderStageResourceBinding<PipelineStage::Domain, PipelineKind::Tessellation>();
+      UploadShaderStageResourceBinding<PipelineStage::Pixel, PipelineKind::Tessellation>();
     } else if (cmdbuf_state == CommandBufferState::GeometryRenderPipelineReady) {
       UploadShaderStageResourceBinding<PipelineStage::Vertex, PipelineKind::Geometry>();
-      UploadShaderStageResourceBinding<PipelineStage::Pixel, PipelineKind::Geometry>();
       UploadShaderStageResourceBinding<PipelineStage::Geometry, PipelineKind::Geometry>();
+      UploadShaderStageResourceBinding<PipelineStage::Pixel, PipelineKind::Geometry>();
     } else {
       UploadShaderStageResourceBinding<PipelineStage::Vertex, PipelineKind::Ordinary>();
       UploadShaderStageResourceBinding<PipelineStage::Pixel, PipelineKind::Ordinary>();
