@@ -1,6 +1,5 @@
 #include "com/com_pointer.hpp"
 #include "d3d11_device.hpp"
-#include "d3d11_texture.hpp"
 #include "dxmt_buffer.hpp"
 #include "dxmt_dynamic.hpp"
 #include "dxmt_staging.hpp"
@@ -153,8 +152,17 @@ HRESULT CreateDynamicTextureInternal(MTLD3D11Device *pDevice,
   flags.set(TextureAllocationFlag::ShaderReadonly);
   if (pInitialData) {
     auto default_allocation = texture->allocate(flags);
-    InitializeTextureData(pDevice, default_allocation->texture(), finalDesc, pInitialData);
     texture->rename(std::move(default_allocation));
+    auto &initializer = pDevice->GetDXMTDevice().queue().initializer;
+    MTL_DXGI_FORMAT_DESC format;
+    MTLQueryDXGIFormat(pDevice->GetMTLDevice(), finalDesc.Format, format);
+    for (auto &sub : EnumerateSubresources(finalDesc)) {
+      auto &data = pInitialData[sub.SubresourceId];
+      initializer.initWithData(
+          texture.ptr(), texture->current(), sub.ArraySlice, sub.MipLevel, data.pSysMem, data.SysMemPitch,
+          data.SysMemSlicePitch, format.Flag
+      );
+    }
     *ppTexture =
         reinterpret_cast<typename tag::COM_IMPL *>(
           ref(new DynamicTexture<tag>(&finalDesc, std::move(texture), pDevice, std::move(subresources))));

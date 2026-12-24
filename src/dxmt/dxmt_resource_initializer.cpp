@@ -239,15 +239,11 @@ ResourceInitializer::initWithData(
     break;
   }
 
-  bool is_1d_tex = (texture->textureType() == WMTTextureType1D) || (texture->textureType() == WMTTextureType1DArray);
   bool is_3d_tex = texture->textureType() == WMTTextureType3D;
   size_t texel_size = MTLGetTexelSize(texture->pixelFormat());
   size_t bytes_per_row_needed = texel_size * align(width_sub, block_size) / block_size;
-  size_t bytes_per_row_increment = is_1d_tex ? bytes_per_row_needed : row_pitch;
-  size_t bytes_per_row_valid = is_1d_tex ? bytes_per_row_needed : std::min(row_pitch, bytes_per_row_needed);
   size_t bytes_per_image_needed = bytes_per_row_needed * align(height_sub, block_size) / block_size;
   size_t bytes_per_image_increment = is_3d_tex ? depth_pitch : bytes_per_image_needed;
-  size_t bytes_per_image_valid = is_3d_tex ? std::min(depth_pitch, bytes_per_image_needed) : bytes_per_image_needed;
   size_t total_bytes_needed = bytes_per_image_needed * depth_sub;
 
   return retryWithFlush([&] {
@@ -262,19 +258,20 @@ ResourceInitializer::initWithData(
     if (!temp)
       return false;
 
+    // Each row and each image has all its texels at the pitch times its index,
+    // so that a pitch of 0 repeats the first one (D3D11.3 5.5). 1D textures,
+    // whose pitch counts for nothing, have only the first
     for (auto depth = 0u; depth < depth_sub; depth++) {
-      if (bytes_per_row_increment != bytes_per_row_needed) {
+      if (row_pitch != bytes_per_row_needed) {
         for (auto row = 0u; row < (align(height_sub, block_size) / block_size); row++) {
           auto offset = temp_offset + depth * bytes_per_image_needed + row * bytes_per_row_needed;
-          auto length = bytes_per_row_valid;
-          auto src_data = ptr_add(data, depth * bytes_per_image_increment + row * bytes_per_row_increment);
-          temp.updateContents(offset, src_data, length);
+          auto src_data = ptr_add(data, depth * bytes_per_image_increment + row * row_pitch);
+          temp.updateContents(offset, src_data, bytes_per_row_needed);
         }
       } else {
         auto offset = temp_offset + depth * bytes_per_image_needed;
-        auto length = bytes_per_image_valid;
         auto src_data = ptr_add(data, depth * bytes_per_image_increment);
-        temp.updateContents(offset, src_data, length);
+        temp.updateContents(offset, src_data, bytes_per_image_needed);
       }
     }
 

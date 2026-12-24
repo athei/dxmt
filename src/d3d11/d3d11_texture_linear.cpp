@@ -60,15 +60,14 @@ TDynamicLinearTexture(
     D3D11_ASSERT(_.ptr() == nullptr);
 
     if (pInitialData) {
-      if (pInitialData->SysMemPitch != bytes_per_row_) {
-        for (unsigned row = 0; row < this->texture_->height(); row++) {
-          memcpy(
-              ptr_add(allocation->mappedMemory, row * bytes_per_row_),
-              ptr_add(pInitialData->pSysMem, row * pInitialData->SysMemPitch),
-              pInitialData->SysMemPitch);
-        }
-      } else {
-        memcpy(allocation->mappedMemory, pInitialData->pSysMem, bytes_per_image);
+      // A row ends with its last texel in both, whatever their pitches are
+      uint32_t bytes_per_row_needed, _, __;
+      GetLinearTextureLayout(device, *pDesc, 0, bytes_per_row_needed, _, __, false);
+      for (unsigned row = 0; row < this->texture_->height(); row++) {
+        memcpy(
+            ptr_add(allocation->mappedMemory, size_t(row) * bytes_per_row_),
+            ptr_add(pInitialData->pSysMem, size_t(row) * pInitialData->SysMemPitch),
+            bytes_per_row_needed);
       }
     }
     dynamic_ = new DynamicLinearTexture(this->texture_.ptr(), flags);

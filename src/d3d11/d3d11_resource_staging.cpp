@@ -139,14 +139,16 @@ HRESULT CreateStagingTextureInternal(MTLD3D11Device *pDevice,
     D3D11_ASSERT(subresources.size() == sub.SubresourceId);
     auto buffer = new StagingResource(metal, buf_len, bpr, bpi);
     if (pInitialData) {
+      uint32_t bpr_needed, _, __;
+      GetLinearTextureLayout(pDevice, finalDesc, sub.MipLevel, bpr_needed, _, __, false);
       auto mapped = buffer->mappedImmediateMemory();
       auto bpi_read = is_3d_tex ? pInitialData[sub.SubresourceId].SysMemSlicePitch : 0;
       auto bpr_read = is_1d_tex ? 0 : pInitialData[sub.SubresourceId].SysMemPitch;
       for (auto image = 0u; image < d; image++) {
         for (auto row = 0u; row < (bpi / bpr); row++) {
-          auto dst_data = ptr_add(mapped, image * bpi + row * bpr);
-          auto src_data = ptr_add(pInitialData[sub.SubresourceId].pSysMem, image * bpi_read + row * bpr_read);
-          memcpy(dst_data, src_data, std::min(bpr, bpr_read));
+          auto dst_data = ptr_add(mapped, size_t(image) * bpi + size_t(row) * bpr);
+          auto src_data = ptr_add(pInitialData[sub.SubresourceId].pSysMem, size_t(image) * bpi_read + size_t(row) * bpr_read);
+          memcpy(dst_data, src_data, bpr_needed);
         }
       }
     }
