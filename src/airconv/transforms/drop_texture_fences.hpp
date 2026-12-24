@@ -32,10 +32,12 @@ public:
 };
 
 /**
- * Keeps a read of a UAV's texel where it is, if it is in a loop that can wait for its value, or follows a write that it
- * can show. In a fragment function that runs once per sample Metal does what is the same for all samples once, at the
- * start: the read, and with it the texture fence that keeps it in place at one sample. It depends on the sample here, as
- * far as Metal knows.
+ * Keeps a read of a UAV where it is. In a fragment function that runs once per sample Metal does what is the same for all
+ * samples once, at the start:
+ * - the read of a texel, and with it the texture fence that keeps it in place at one sample. It depends on the sample
+ *   here, as far as Metal knows, if it is in a loop that can wait for its value, or follows a write that it can show.
+ * - the load of a buffer's word in a loop that can wait for it, also where the loop does an atomic on the buffer. It is an
+ *   atomic load there.
  */
 class KeepReadsInLoopsPass : public PassInfoMixin<KeepReadsInLoopsPass> {
 public:

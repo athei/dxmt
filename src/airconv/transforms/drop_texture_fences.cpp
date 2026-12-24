@@ -14,6 +14,8 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/IR/PatternMatch.h"
+#include "llvm/Support/raw_ostream.h"
+#include "../nt/air_builder.hpp"
 #include <map>
 
 namespace llvm::air {
@@ -660,30 +662,94 @@ FollowsWrite(CallInst *Read, ArrayRef<CallInst *> Writes, const LoopInfo &LI, co
   });
 }
 
+/* The arm of a bounds check's select that is not null, or the pointer. */
+static Value *
+InBounds(Value *Pointer) {
+  auto *Check = dyn_cast<SelectInst>(Pointer);
+  if (Check && isa<ConstantPointerNull>(Check->getFalseValue()))
+    return Check->getTrueValue();
+  return Check && isa<ConstantPointerNull>(Check->getTrueValue()) ? Check->getFalseValue() : Pointer;
+}
+
+/* Whether the two can be in one buffer: not if they are from different descriptors. */
+static bool
+MayShareBuffer(Value *A, Value *B, const DataLayout &DL) {
+  SmallVector<const Value *, 4> BasesA, BasesB;
+  getUnderlyingObjects(InBounds(A), BasesA, nullptr, 0);
+  getUnderlyingObjects(InBounds(B), BasesB, nullptr, 0);
+  return any_of(BasesA, [&](auto *BaseA) {
+    return any_of(BasesB, [&](auto *BaseB) { return !Slot(BaseA, DL).Different(Slot(BaseB, DL)); });
+  });
+}
+
+/* Whether the address has a term that is another in each turn of the loop. A term of fewer bits comes around. */
+static bool
+Steps(ScalarEvolution &SE, Value *Pointer, const Loop *L) {
+  return SCEVExprContains(SE.getSCEV(InBounds(Pointer)), [&](const SCEV *S) {
+    auto *Sum = dyn_cast<SCEVAddRecExpr>(S);
+    return Sum && Sum->getLoop() == L && SE.getTypeSizeInBits(Sum->getType()) >= 32 &&
+           SE.isKnownNonZero(Sum->getStepRecurrence(SE));
+  });
+}
+
+static bool
+LoadAtomicallyInLoops(
+    ArrayRef<LoadInst *> Loads, ArrayRef<CallInst *> Atomics, LoopInfo &LI, ScalarEvolution &SE, const DataLayout &DL
+) {
+  bool Any = false;
+  for (auto *Load : Loads) {
+    /* A loop with an atomic on the buffer that can read the word again, and end or not by what it reads. */
+    bool Waits = false;
+    for (auto *L = LI.getLoopFor(Load->getParent()); L && !Waits; L = L->getParentLoop())
+      Waits = !Steps(SE, Load->getPointerOperand(), L) && DecidesBranch(Load, *L) &&
+              any_of(Atomics, [&](CallInst *Atomic) {
+                return L->contains(Atomic) && MayShareBuffer(Load->getPointerOperand(), Atomic->getArgOperand(0), DL);
+              });
+    if (!Waits)
+      continue;
+    IRBuilder<> Builder(Load);
+    AIRBuilder Air(Builder, nulls());
+    auto *Word = Builder.CreateBitCast(Load->getPointerOperand(), Builder.getInt32Ty()->getPointerTo(1));
+    SE.forgetValue(Load);
+    Load->replaceAllUsesWith(
+        Builder.CreateBitCast(Air.CreateDeviceCoherentLoad(Builder.getInt32Ty(), Word), Load->getType())
+    );
+    Load->eraseFromParent();
+    Any = true;
+  }
+  return Any;
+}
+
 PreservedAnalyses
 KeepReadsInLoopsPass::run(Function &F, FunctionAnalysisManager &AM) {
   auto *Sample = SampleIndex(F);
-  if (!Sample)
-    return PreservedAnalyses::all();
-  SmallVector<CallInst *, 8> Reads, Writes;
+  SmallVector<CallInst *, 8> Reads, Atomics, Writes;
+  SmallVector<LoadInst *, 16> Loads;
   for (auto &I : instructions(F)) {
+    if (auto *Load = dyn_cast<LoadInst>(&I))
+      if (Load->isSimple() && Load->getPointerAddressSpace() == 1 && Load->getType()->getPrimitiveSizeInBits() == 32)
+        Loads.push_back(Load);
     auto *Call = dyn_cast<CallInst>(&I);
     if (!Call)
       continue;
-    if (IsWrite(*Call) || IsMemoryFence(*Call) ||
-        (Callee(*Call).startswith("air.atomic.global.") && !Callee(*Call).startswith("air.atomic.global.load")))
+    if (Callee(*Call).startswith("air.atomic.global."))
+      Atomics.push_back(Call);
+    if (IsWrite(*Call) || IsMemoryFence(*Call))
       Writes.push_back(Call);
-    if (!IsRead(*Call) || Call->use_empty())
+    if (!Sample || !IsRead(*Call) || Call->use_empty())
       continue;
     /* The converter has a texture fence before each read of a UAV. */
     auto *Before = dyn_cast_or_null<CallInst>(Call->getPrevNonDebugInstruction());
     if (Before && Callee(*Before).startswith("air.fence_texture"))
       Reads.push_back(Call);
   }
-  if (Reads.empty())
+  if (Reads.empty() && (Loads.empty() || Atomics.empty()))
     return PreservedAnalyses::all();
 
   auto &LI = AM.getResult<LoopAnalysis>(F);
+  Writes.append(Atomics);
+  const bool Loaded =
+      LoadAtomicallyInLoops(Loads, Atomics, LI, AM.getResult<ScalarEvolutionAnalysis>(F), F.getParent()->getDataLayout());
   ReversePostOrderTraversal<Function *> Order(&F);
   /* An irreducible cycle is no loop to LoopInfo. */
   if (!containsIrreducibleCFG<BasicBlock *>(Order, LI)) {
@@ -695,7 +761,7 @@ KeepReadsInLoopsPass::run(Function &F, FunctionAnalysisManager &AM) {
       return !L || !DecidesBranch(Read, *L->getOutermostLoop()) || Texels.Apart(Read, Read);
     });
   }
-  if (Reads.empty())
+  if (Reads.empty() && !Loaded)
     return PreservedAnalyses::all();
   for (auto *Read : Reads)
     ReadPerSample(Read, Sample);

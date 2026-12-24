@@ -419,6 +419,13 @@ public:
 
   Value *CreateAtomicRMW(AtomicRMWInst::BinOp Op, Value *Ptr, Value *Val);
 
+  /**
+   * Stores New in the word at Ptr where it holds Compared, and returns what it held. Metal does not count LLVM's cmpxchg
+   * as a write of a fragment function: one without another write does not run where a later opaque draw or a nearer one
+   * hides the fragment. So in device memory it is Metal's own function.
+   */
+  Value *CreateAtomicCmpXchg(Value *Ptr, Value *Compared, Value *New);
+
   llvm::Value *SanitizePosition(llvm::Value *Pos);
 
   /* Useful Helpers */

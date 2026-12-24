@@ -2242,6 +2242,39 @@ AIRBuilder::CreateAtomicRMW(AtomicRMWInst::BinOp Op, Value *Ptr, Value *Val) {
   return builder.CreateCall(Fn, {Ptr, Val, getInt(0), MemFlags, getBool(true)});
 }
 
+Value *
+AIRBuilder::CreateAtomicCmpXchg(Value *Ptr, Value *Compared, Value *New) {
+  if (Ptr->getType()->getPointerAddressSpace() != 1)
+    return builder.CreateExtractValue(
+        builder.CreateAtomicCmpXchg(Ptr, Compared, New, {}, AtomicOrdering::Monotonic, AtomicOrdering::Monotonic), 0
+    );
+  /* atomic_compare_exchange_weak_explicit. It returns what the word held, and Metal's compiler takes that being the
+   * compared value for success: there is no other sign of failure to repeat it for. The compared value's place is in the
+   * entry block, as the exchange may be in a loop. */
+  auto &Entry = builder.GetInsertBlock()->getParent()->getEntryBlock();
+  auto Expected = IRBuilder<>(&Entry, Entry.getFirstInsertionPt()).CreateAlloca(getIntTy());
+  builder.CreateStore(Compared, Expected);
+
+  auto &Context = getContext();
+  auto Attrs = AttributeList::get(
+      Context, {{1U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},
+                {2U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},
+                {~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
+                {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)}}
+  );
+  auto Fn = getModule()->getOrInsertFunction(
+      "air.atomic.global.cmpxchg.weak.i32",
+      FunctionType::get(
+          getIntTy(),
+          {Ptr->getType(), Expected->getType(), getIntTy(), getIntTy(), getIntTy(), getIntTy(), getBoolTy()}, false
+      ),
+      Attrs
+  );
+  return builder.CreateCall(
+      Fn, {Ptr, Expected, New, getInt(0), getInt(0), getInt(uint32_t(ThreadScope::Device)), getBool(true)}
+  );
+}
+
 llvm::Value *
 AIRBuilder::SanitizePosition(llvm::Value *Pos) {
   // isfinite(Pos)

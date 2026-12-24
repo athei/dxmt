@@ -2547,11 +2547,8 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
   if (Buf) {
     auto IntPtrOffset = LoadAtomicOpAddress(Buf.getValue(), atomic.dst_address);
     auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset});
-    auto Value = ir.CreateAtomicCmpXchg(
-        Ptr, LoadOperand(atomic.src0, kMaskComponentX), LoadOperand(atomic.src1, kMaskComponentX), {},
-        AtomicOrdering::Monotonic, AtomicOrdering::Monotonic
-    );
-    StoreOperand(atomic.dst, ir.CreateExtractValue(Value, 0));
+    auto Compared = LoadOperand(atomic.src0, kMaskComponentX);
+    StoreOperand(atomic.dst, air.CreateAtomicCmpXchg(Ptr, Compared, LoadOperand(atomic.src1, kMaskComponentX)));
     return;
   }
 
