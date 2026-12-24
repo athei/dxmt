@@ -1,3 +1,4 @@
+#include "d3d12_contract.hpp"
 #include "dxgi_interfaces.h"
 #include "log/log.hpp"
 #include "util_env.hpp"
@@ -114,8 +115,8 @@ extern "C" BOOL WINAPI DllMain(HINSTANCE instance, DWORD reason,
 extern "C" HRESULT __stdcall DXGIGetDebugInterface1(UINT Flags, REFIID riid,
                                                     void **ppDebug) {
 #ifdef _WIN32
-  // it's a DXMT implementation detail
-  if (riid == DXMT_NVEXT_GUID) {
+  // it's a DXMT implementation detail, and Mullion's nvngx.dll and nvapi64.dll ask the same
+  if (riid == DXMT_NVEXT_GUID || riid == MTL_CONTRACT_NVEXT_GUID) {
     std::call_once(nvext_init, InitializeVendorExtensionNV);
     return g_extension_enabled == VendorExtension::Nvidia ? S_OK : E_NOINTERFACE;
   }

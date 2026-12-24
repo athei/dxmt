@@ -1,5 +1,6 @@
 #include "com/com_pointer.hpp"
 #include "config/config.hpp"
+#include "d3d12_contract.hpp"
 #include "dxgi_interfaces.h"
 #include "dxgi_object.hpp"
 #include "dxgi_vk_interfaces.h"
@@ -270,9 +271,10 @@ UnassociateWindows(const void *pFactory) {
 class MTLDXGIFactory : public MTLDXGIObject<IDXGIFactory7> {
 
   /* aggregated, like MTLDXGIResource */
-  class FactoryPrivate : public IMTLDXGIFactoryPrivate {
+  template <typename Interface>
+  class SwapChainRegistry : public Interface {
   public:
-    FactoryPrivate(MTLDXGIFactory *pFactory) : factory_(pFactory) {}
+    SwapChainRegistry(MTLDXGIFactory *pFactory) : factory_(pFactory) {}
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void **ppvObject) final {
       return factory_->QueryInterface(riid, ppvObject);
@@ -289,7 +291,7 @@ class MTLDXGIFactory : public MTLDXGIObject<IDXGIFactory7> {
   };
 
 public:
-  MTLDXGIFactory(UINT Flags) : flags_(Flags), private_(this) {};
+  MTLDXGIFactory(UINT Flags) : flags_(Flags), private_(this), contract_(this) {};
 
   ~MTLDXGIFactory() { UnassociateWindows(this); }
 
@@ -312,6 +314,11 @@ public:
 
     if (riid == __uuidof(IMTLDXGIFactoryPrivate)) {
       *ppvObject = ref(&private_);
+      return S_OK;
+    }
+
+    if (riid == __uuidof(IMTLContractSwapChainRegistry)) {
+      *ppvObject = ref(&contract_);
       return S_OK;
     }
 
@@ -389,10 +396,14 @@ public:
       return DXGI_ERROR_INVALID_CALL;
 
     // Devices that are not DXMT's own, such as vkd3d-proton's D3D12 command
-    // queues, create a presenter that DXGI wraps in a swap chain
+    // queues, create a presenter that DXGI wraps in a swap chain. Mullion's
+    // create a swap chain of their own, through the contract alone: Mullion is
+    // a fork, whose private interfaces can have the IDs of DXMT's
+    Com<IMTLContractSwapChainFactory> contract_factory;
     Com<IMTLSwapChainFactory> swapchain_factory;
     Com<IDXGIVkSwapChainFactory> vk_swapchain_factory;
-    if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&swapchain_factory))) &&
+    if (FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&contract_factory))) &&
+        FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&swapchain_factory))) &&
         FAILED(pDevice->QueryInterface(IID_PPV_ARGS(&vk_swapchain_factory)))) {
       ERR("Unsupported device type");
       return DXGI_ERROR_UNSUPPORTED;
@@ -425,6 +436,9 @@ public:
     if (vk_swapchain_factory != nullptr)
       hr = CreateDXGIVkSwapChain(this, vk_swapchain_factory.ptr(), pDevice,
                                  hWnd, &desc, &fsDesc, ppSwapChain);
+    else if (contract_factory != nullptr)
+      hr = contract_factory->CreateSwapChain(this, hWnd, &desc, &fsDesc,
+                                             ppSwapChain);
     else
       hr = swapchain_factory->CreateSwapChain(this, hWnd, &desc, &fsDesc,
                                               ppSwapChain);
@@ -660,7 +674,8 @@ public:
 
 private:
   UINT flags_;
-  FactoryPrivate private_;
+  SwapChainRegistry<IMTLDXGIFactoryPrivate> private_;
+  SwapChainRegistry<IMTLContractSwapChainRegistry> contract_;
 };
 
 extern "C" HRESULT __stdcall CreateDXGIFactory2(UINT Flags, REFIID riid,

@@ -163,7 +163,10 @@ const GUID kGpaUUID = {0xccffef16,
                        0x468f,
                        {0xbc, 0xe3, 0xcd, 0x95, 0x33, 0x69, 0xa3, 0x9a}};
 
-class MTLD3D11DeviceImpl final : public MTLD3D11Device, public IMTLD3D11DeviceExt, public IMTLSwapChainFactory {
+class MTLD3D11DeviceImpl final : public MTLD3D11Device,
+                                 public IMTLD3D11DeviceExt,
+                                 public IMTLContractD3D11Device,
+                                 public IMTLSwapChainFactory {
 friend class MTLD3D11DXGIDevice;
 public:
   MTLD3D11DeviceImpl(
@@ -1580,12 +1583,18 @@ public:
       return S_OK;
     }
 
+    if (riid == __uuidof(IMTLContractD3D11Device)) {
+      *ppvObject = ref_and_cast<IMTLContractD3D11Device>(&d3d11_device_);
+      return S_OK;
+    }
+
     if (riid == __uuidof(ID3D11Multithread)) {
       *ppvObject = ref_and_cast<ID3D11Multithread>(&d3d11_device_.d3dmt_);
       return S_OK;
     }
 
-    if (riid == __uuidof(ID3D11Debug) || riid == __uuidof(ID3D11InfoQueue) || riid == __uuidof(IMTLD3D11ContextExt))
+    if (riid == __uuidof(ID3D11Debug) || riid == __uuidof(ID3D11InfoQueue) || riid == __uuidof(IMTLD3D11ContextExt) ||
+        riid == __uuidof(IMTLContractD3D11Context))
       return E_NOINTERFACE;
 
     if (riid == kRenderdocUUID || riid == kPixUUID || riid == kGpaUUID)

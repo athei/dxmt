@@ -870,6 +870,11 @@ public:
       return S_OK;
     }
 
+    if (riid == __uuidof(IMTLContractD3D11Context)) {
+      *ppvObject = ref_and_cast<IMTLContractD3D11Context>(&ext_);
+      return S_OK;
+    }
+
     if (riid == __uuidof(ID3DUserDefinedAnnotation)) {
       *ppvObject = ref(&annotation_);
       return S_OK;
@@ -5916,7 +5921,7 @@ public:
 };
 
 template <typename ContextInternalState>
-class MTLD3D11ContextExt : public IMTLD3D11ContextExt1 {
+class MTLD3D11ContextExt : public IMTLD3D11ContextExt1, public IMTLContractD3D11Context {
   class CachedTemporalScaler {
   public:
     WMTPixelFormat color_pixel_format;
@@ -6121,6 +6126,10 @@ public:
     });
   }
 
+  BOOL STDMETHODCALLTYPE SupportsTemporalUpscale() final {
+    return ctx_->device->GetMTLDevice().supportsFXTemporalScaler();
+  }
+
   virtual HRESULT STDMETHODCALLTYPE
   CheckFeatureSupport(MTL_FEATURE Feature, void *pFeatureSupportData, UINT FeatureSupportDataSize) final {
     if (!pFeatureSupportData)
@@ -6129,7 +6138,7 @@ public:
     case MTL_FEATURE_METALFX_TEMPORAL_SCALER: {
       if (FeatureSupportDataSize != sizeof(BOOL))
         return E_INVALIDARG;
-      *reinterpret_cast<BOOL *>(pFeatureSupportData) = ctx_->device->GetMTLDevice().supportsFXTemporalScaler();
+      *reinterpret_cast<BOOL *>(pFeatureSupportData) = SupportsTemporalUpscale();
       return S_OK;
     }
     }
