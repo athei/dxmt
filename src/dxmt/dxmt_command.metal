@@ -994,9 +994,9 @@ struct linear_texture_desc {
 
 [[kernel]] void cs_copy_to_buffer_d32s8(
   texture2d<float, access::read> tex_depth [[texture(0)]],
-  texture2d<uint, access::read> tex_stencil [[texture(1)]],
   device char* buffer [[buffer(0)]],
   constant linear_texture_desc& desc [[buffer(1)]],
+  const device uchar* stencils [[buffer(2)]],
   ushort2 pos [[thread_position_in_grid]]
 ) {
   uint width = tex_depth.get_width();
@@ -1006,15 +1006,15 @@ struct linear_texture_desc {
   if (width > pos.x && height > pos.y) {
     auto dst = reinterpret_cast<device packed_d32s8x24 *>(buffer + buffer_offset);
     // The padding too: the buffer can hold other data there.
-    *dst = packed_d32s8x24{tex_depth.read(pos).x, uchar(tex_stencil.read(pos).x), {0, 0, 0}};
+    *dst = packed_d32s8x24{tex_depth.read(pos).x, stencils[pos.y * width + pos.x], {0, 0, 0}};
   }
 }
 
 [[kernel]] void cs_copy_to_buffer_d24s8(
   texture2d<float, access::read> tex_depth [[texture(0)]],
-  texture2d<uint, access::read> tex_stencil [[texture(1)]],
   device char* buffer [[buffer(0)]],
   constant linear_texture_desc& desc [[buffer(1)]],
+  const device uchar* stencils [[buffer(2)]],
   ushort2 pos [[thread_position_in_grid]]
 ) {
   uint width = tex_depth.get_width();
@@ -1024,7 +1024,7 @@ struct linear_texture_desc {
   if (width > pos.x && height > pos.y) {
     auto dst = reinterpret_cast<device uint *>(buffer + buffer_offset);
     float depth = tex_depth.read(pos).x;
-    uint stencil = tex_stencil.read(pos).x;
+    uint stencil = stencils[pos.y * width + pos.x];
     *dst = (uint(0xffffff * clamp(depth, 0.0, 1.0)) & 0xffffff) | (stencil << 24);
   }
 }

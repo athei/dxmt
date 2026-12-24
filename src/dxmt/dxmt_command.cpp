@@ -295,13 +295,30 @@ DepthStencilBlitContext::copyFromTexture(
   view_desc.firstArraySlice = slice;
   view_desc.arraySize = 1;
   auto depth_view = depth_stencil->createView(view_desc);
+  auto width = depth_stencil->width(depth_view);
+  auto height = depth_stencil->height(depth_view);
 
-  view_desc.format = WMTPixelFormatX32_Stencil8;
-  auto stencil_view = depth_stencil->createView(view_desc);
+  // A stencil view would need WMTTextureUsagePixelFormatView on every depth
+  // stencil texture, and Metal documents no lossless compression with it.
+  auto [stencil, stencil_offset] = ctx_.allocateTempBuffer(width * height, 256);
+  auto stencil_pass = ctx_.startBlitPass();
+  auto &copy = ctx_.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer_withblitoption>();
+  copy.type = WMTBlitCommandCopyFromTextureToBufferWithBlitOption;
+  copy.src = ctx_.access(depth_stencil, level, slice, ResourceAccess::Read);
+  copy.slice = slice;
+  copy.level = level;
+  copy.options = WMTBlitOptionStencilFromDepthStencil;
+  copy.origin = {0, 0, 0};
+  copy.size = {width, height, 1};
+  copy.dst = stencil;
+  copy.offset = stencil_offset;
+  copy.bytes_per_row = width;
+  copy.bytes_per_image = width * height;
+  ctx_.endPass();
 
-  ctx_.startComputePass(0);
+  // no tracker orders the passes by the temporary buffer
+  ctx_.startComputePass(0)->fence_wait.set(stencil_pass->id);
   auto tex_depth = ctx_.access(depth_stencil, depth_view, ResourceAccess::Read).texture;
-  auto tex_stencil = ctx_.access(depth_stencil, stencil_view, ResourceAccess::Read).texture;
   auto [dst_, dst_sub_offset] = ctx_.access(dst, dst_offset, dst_length, ResourceAccess::Write);
 
   auto &setpso = ctx_.encodeComputeCommand<wmtcmd_compute_setpso>();
@@ -314,10 +331,11 @@ DepthStencilBlitContext::copyFromTexture(
   setdepth.texture = tex_depth;
   setdepth.index = 0;
 
-  auto &setstencil = ctx_.encodeComputeCommand<wmtcmd_compute_settexture>();
-  setstencil.type = WMTComputeCommandSetTexture;
-  setstencil.texture = tex_stencil;
-  setstencil.index = 1;
+  auto &setstencil = ctx_.encodeComputeCommand<wmtcmd_compute_setbuffer>();
+  setstencil.type = WMTComputeCommandSetBuffer;
+  setstencil.buffer = stencil;
+  setstencil.index = 2;
+  setstencil.offset = stencil_offset;
 
   auto &setbuf = ctx_.encodeComputeCommand<wmtcmd_compute_setbuffer>();
   setbuf.type = WMTComputeCommandSetBuffer;
@@ -334,8 +352,6 @@ DepthStencilBlitContext::copyFromTexture(
   setdesc.length = sizeof(desc);
   setdesc.index = 1;
 
-  auto width = depth_stencil->width(depth_view);
-  auto height = depth_stencil->height(depth_view);
   auto &dispatch = ctx_.encodeComputeCommand<wmtcmd_compute_dispatch>();
   dispatch.type = WMTComputeCommandDispatchThreads;
   dispatch.size = {width, height, 1};
