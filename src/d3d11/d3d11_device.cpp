@@ -150,6 +150,15 @@ ValidateTextureUsage(const DESC *pDesc, const D3D11_SUBRESOURCE_DATA *pInitialDa
   );
 }
 
+/* A call without an output only validates its arguments */
+template <typename DESC>
+inline HRESULT
+CheckTextureDescription(MTLD3D11Device *pDevice, const DESC *pDesc) {
+  WMTTextureInfo info = {};
+  DESC desc;
+  return FAILED(CreateMTLTextureDescriptor(pDevice, pDesc, &desc, &info)) ? E_INVALIDARG : S_FALSE;
+}
+
 const GUID kRenderdocUUID = {0xa7aa6116,
                              0x9c8d,
                              0x4bba,
@@ -220,6 +229,9 @@ public:
                ID3D11Buffer **ppBuffer) override {
     InitReturnPtr(ppBuffer);
 
+    if (!pDesc)
+      return E_INVALIDARG;
+
     if (pDesc->ByteWidth == 0 && !(pDesc->MiscFlags & D3D11_RESOURCE_MISC_TILE_POOL))
       return E_INVALIDARG;
 
@@ -260,6 +272,9 @@ public:
     if (!(desc.MiscFlags & D3D11_RESOURCE_MISC_BUFFER_STRUCTURED))
       desc.StructureByteStride = 0;
 
+    if (!ppBuffer)
+      return S_FALSE;
+
     try {
       switch (desc.Usage) {
       case D3D11_USAGE_DEFAULT:
@@ -293,6 +308,9 @@ public:
     if (!ValidateTextureUsage(pDesc, pInitialData))
       return E_INVALIDARG;
 
+    if (!ppTexture1D)
+      return CheckTextureDescription(this, pDesc);
+
     try {
       switch (pDesc->Usage) {
       case D3D11_USAGE_DEFAULT:
@@ -323,6 +341,11 @@ public:
   CreateTexture2D(const D3D11_TEXTURE2D_DESC *pDesc,
                   const D3D11_SUBRESOURCE_DATA *pInitialData,
                   ID3D11Texture2D **ppTexture2D) override {
+    InitReturnPtr(ppTexture2D);
+
+    if (!pDesc)
+      return E_INVALIDARG;
+
     D3D11_TEXTURE2D_DESC1 desc1;
     UpgradeResourceDescription(pDesc, desc1);
     return CreateTexture2D1(&desc1, pInitialData,
@@ -333,6 +356,11 @@ public:
   CreateTexture3D(const D3D11_TEXTURE3D_DESC *pDesc,
                   const D3D11_SUBRESOURCE_DATA *pInitialData,
                   ID3D11Texture3D **ppTexture3D) override {
+    InitReturnPtr(ppTexture3D);
+
+    if (!pDesc)
+      return E_INVALIDARG;
+
     D3D11_TEXTURE3D_DESC1 desc1;
     UpgradeResourceDescription(pDesc, desc1);
     return CreateTexture3D1(&desc1, pInitialData,
@@ -777,12 +805,14 @@ public:
                           D3D11_FORMAT_SUPPORT_CPU_LOCKABLE;
 
       /* UNCHECKED */
-      outFormatSupport |= D3D11_FORMAT_SUPPORT_TEXTURE1D | D3D11_FORMAT_SUPPORT_TEXTURE2D |
-                          D3D11_FORMAT_SUPPORT_TEXTURE3D | D3D11_FORMAT_SUPPORT_TEXTURECUBE |
-                          D3D11_FORMAT_SUPPORT_MIP |
-                          D3D11_FORMAT_SUPPORT_CAST_WITHIN_BIT_LAYOUT;
+      outFormatSupport |= D3D11_FORMAT_SUPPORT_TEXTURE2D | D3D11_FORMAT_SUPPORT_CAST_WITHIN_BIT_LAYOUT;
+      if (!IsSubsampledFormat(metal_format.PixelFormat))
+        outFormatSupport |= D3D11_FORMAT_SUPPORT_TEXTURE3D | D3D11_FORMAT_SUPPORT_TEXTURECUBE | D3D11_FORMAT_SUPPORT_MIP;
+      if (!(metal_format.Flag & MTL_DXGI_FORMAT_BC))
+        outFormatSupport |= D3D11_FORMAT_SUPPORT_TEXTURE1D;
 
-      if (!(metal_format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER))) {
+      if (!IsSubsampledFormat(metal_format.PixelFormat) &&
+          !(metal_format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER))) {
         outFormatSupport |= D3D11_FORMAT_SUPPORT_MIP_AUTOGEN;
       }
 
@@ -826,6 +856,11 @@ public:
 
     if (any_bit_set(Capability & FormatCapability::MSAA)) {
       outFormatSupport |= D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
+    }
+
+    if (!SupportsMultisampling(metal_format)) {
+      outFormatSupport &= ~(D3D11_FORMAT_SUPPORT_MULTISAMPLE_LOAD | D3D11_FORMAT_SUPPORT_MULTISAMPLE_RESOLVE |
+                            D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET);
     }
 
     // The R32 texels of an R32G32B32 buffer cannot be written as elements.
@@ -1170,7 +1205,7 @@ public:
     // seems some pixel format doesn't support MSAA
     // https://developer.apple.com/metal/Metal-Feature-Set-Tables.pdf
 
-    if (GetMTLDevice().supportsTextureSampleCount(SampleCount)) {
+    if ((SampleCount == 1 || SupportsMultisampling(desc)) && GetMTLDevice().supportsTextureSampleCount(SampleCount)) {
       *pNumQualityLevels = 1; // always 1: in metal there is no concept of
                               // Quality Level (so is it in vulkan iirc)
     }
@@ -1206,6 +1241,9 @@ public:
         return E_INVALIDARG;
       }
     }
+
+    if (!ppTexture2D)
+      return CheckTextureDescription(this, pDesc);
 
     try {
       switch (pDesc->Usage) {
@@ -1247,6 +1285,9 @@ public:
 
     if (!ValidateTextureUsage(pDesc, pInitialData))
       return E_INVALIDARG;
+
+    if (!ppTexture3D)
+      return CheckTextureDescription(this, pDesc);
 
     try {
       switch (pDesc->Usage) {

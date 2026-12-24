@@ -36,6 +36,12 @@ Is_sRGBVariant(WMTPixelFormat format) {
 
 bool IsBlockCompressionFormat(WMTPixelFormat format);
 
+/* Two texels share their red and blue. Metal has them for single 2D images only */
+inline bool
+IsSubsampledFormat(WMTPixelFormat format) {
+  return format == WMTPixelFormatGBGR422 || format == WMTPixelFormatBGRG422;
+}
+
 uint32_t DepthStencilPlanarFlags(WMTPixelFormat format);
 
 enum MTL_DXGI_FORMAT_FLAG {
@@ -58,6 +64,13 @@ struct MTL_DXGI_FORMAT_DESC {
   uint16_t PlanarCount;
   uint16_t Flag;
 };
+
+/* By the format tables of Direct3D 11 */
+inline bool
+SupportsMultisampling(const MTL_DXGI_FORMAT_DESC &format) {
+  return !(format.Flag & MTL_DXGI_FORMAT_BC) && !IsSubsampledFormat(format.PixelFormat) &&
+         format.PixelFormat != WMTPixelFormatRGB9E5Float;
+}
 
 int32_t MTLQueryDXGIFormat(WMT::Device device, uint32_t format, MTL_DXGI_FORMAT_DESC &description);
 

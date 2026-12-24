@@ -4,6 +4,7 @@
 #include "d3d11_resource.hpp"
 #include "d3d11_1.h"
 #include "util_math.hpp"
+#include <bit>
 
 namespace dxmt {
 
@@ -297,6 +298,23 @@ HRESULT ExtractEntireResourceViewDescription<D3D11_TEXTURE3D_DESC1,
   return S_OK;
 }
 
+/* The largest width, height or depth, and the largest array */
+static std::pair<UINT, UINT>
+GetTextureLimits(D3D11_RESOURCE_DIMENSION Dimension, D3D_FEATURE_LEVEL FeatureLevel) {
+  bool d3d11 = FeatureLevel >= D3D_FEATURE_LEVEL_11_0;
+  switch (Dimension) {
+  case D3D11_RESOURCE_DIMENSION_TEXTURE1D:
+    return d3d11 ? std::pair<UINT, UINT>(D3D11_REQ_TEXTURE1D_U_DIMENSION, D3D11_REQ_TEXTURE1D_ARRAY_AXIS_DIMENSION)
+                 : std::pair<UINT, UINT>(D3D10_REQ_TEXTURE1D_U_DIMENSION, D3D10_REQ_TEXTURE1D_ARRAY_AXIS_DIMENSION);
+  case D3D11_RESOURCE_DIMENSION_TEXTURE2D:
+    return d3d11
+               ? std::pair<UINT, UINT>(D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D11_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION)
+               : std::pair<UINT, UINT>(D3D10_REQ_TEXTURE2D_U_OR_V_DIMENSION, D3D10_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION);
+  default:
+    return {d3d11 ? D3D11_REQ_TEXTURE3D_U_V_OR_W_DIMENSION : D3D10_REQ_TEXTURE3D_U_V_OR_W_DIMENSION, 1};
+  }
+}
+
 HRESULT
 CreateMTLTextureDescriptorInternal(
     MTLD3D11Device *pDevice, D3D11_RESOURCE_DIMENSION Dimension, UINT Width,
@@ -306,12 +324,31 @@ CreateMTLTextureDescriptorInternal(
   if (Width == 0 || Height == 0 || Depth == 0 || ArraySize == 0 || SampleCount == 0)
     return E_INVALIDARG;
 
+  // Metal ends the process for a texture past these limits
+  auto [size_limit, array_limit] = GetTextureLimits(Dimension, pDevice->GetFeatureLevel());
+  UINT mip_limit = SampleCount > 1 ? 1 : std::bit_width(Width | Height | Depth);
+  if (std::max({Width, Height, Depth}) > size_limit || ArraySize > array_limit || MipLevels > mip_limit)
+    return E_INVALIDARG;
+
   MTL_DXGI_FORMAT_DESC metal_format;
   if (FAILED(MTLQueryDXGIFormat(pDevice->GetMTLDevice(), Format, metal_format))) {
     ERR("CreateMTLTextureDescriptorInternal: creating a texture of invalid "
         "format: ",
         Format);
     return E_FAIL;
+  }
+
+  if (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE1D && (metal_format.Flag & MTL_DXGI_FORMAT_BC))
+    return E_INVALIDARG;
+  if (SampleCount > 1 && !SupportsMultisampling(metal_format))
+    return E_INVALIDARG;
+  // Metal has these formats for a single 2D image only, and ends the process
+  // for another texture
+  if (IsSubsampledFormat(metal_format.PixelFormat) &&
+      (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE3D || ArraySize > 1 || (MipLevels ? MipLevels : mip_limit) > 1 ||
+       Width % 2)) {
+    ERR("CreateMTLTextureDescriptorInternal: no arrays, mips, odd widths, cube or 3D textures of format ", Format);
+    return E_INVALIDARG;
   }
 
   // Sharing needs feature level 10_0, a usage other than dynamic and exactly
@@ -352,6 +389,14 @@ CreateMTLTextureDescriptorInternal(
       break;
     }
   }
+  if (metal_format.PixelFormat == WMTPixelFormatInvalid)
+    return E_INVALIDARG;
+  // Shaders read depth through the typeless and color formats. Metal ends the
+  // process for the linear texture of a dynamic one
+  if ((BindFlags & D3D11_BIND_SHADER_RESOURCE) &&
+      (Format == DXGI_FORMAT_D32_FLOAT || Format == DXGI_FORMAT_D16_UNORM ||
+       Format == DXGI_FORMAT_D24_UNORM_S8_UINT || Format == DXGI_FORMAT_D32_FLOAT_S8X24_UINT))
+    return E_INVALIDARG;
   pDescOut->pixel_format = ORIGINAL_FORMAT(metal_format.PixelFormat);
 
   WMTTextureUsage metal_usage = WMTTextureUsageShaderRead;
@@ -408,11 +453,7 @@ CreateMTLTextureDescriptorInternal(
 
   pDescOut->options = options;
 
-  if (MipLevels == 0) {
-    pDescOut->mipmap_level_count = 32 - __builtin_clz(Width | Height);
-  } else {
-    pDescOut->mipmap_level_count = MipLevels;
-  }
+  pDescOut->mipmap_level_count = MipLevels ? MipLevels : mip_limit;
 
   pDescOut->sample_count = 1;
   pDescOut->array_length = 1;
@@ -604,7 +645,8 @@ GetLinearTextureLayout(
   GetMipmapSize(&Desc, level, &w, &h, &d);
   auto bytes_per_row_unaligned = metal_format.BytesPerTexel * w;
   auto alignment = std::max(1u, metal_format.BytesPerTexel);
-  if (Aligned && !(metal_format.Flag & (MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER))) {
+  if (Aligned && !(metal_format.Flag & (MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER)) &&
+      !IsSubsampledFormat(metal_format.PixelFormat)) {
     alignment = metal.minimumLinearTextureAlignmentForPixelFormat(metal_format.PixelFormat);
   }
   auto aligned_bytes_per_row = align(bytes_per_row_unaligned, alignment);
@@ -649,7 +691,8 @@ GetLinearTextureLayout(
   }
   auto bytes_per_row_unaligned = metal_format.BytesPerTexel * w;
   auto alignment = std::max(1u, metal_format.BytesPerTexel);
-  if (Aligned && !(metal_format.Flag & (MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER))) {
+  if (Aligned && !(metal_format.Flag & (MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER)) &&
+      !IsSubsampledFormat(metal_format.PixelFormat)) {
     alignment = metal.minimumLinearTextureAlignmentForPixelFormat(metal_format.PixelFormat);
   }
   auto aligned_bytes_per_row = align(bytes_per_row_unaligned, alignment);
@@ -694,7 +737,8 @@ GetLinearTextureLayout(
   }
   auto bytes_per_row_unaligned = metal_format.BytesPerTexel * w;
   auto alignment = std::max(1u, metal_format.BytesPerTexel);
-  if (Aligned && !(metal_format.Flag & (MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER))) {
+  if (Aligned && !(metal_format.Flag & (MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER)) &&
+      !IsSubsampledFormat(metal_format.PixelFormat)) {
     alignment = metal.minimumLinearTextureAlignmentForPixelFormat(metal_format.PixelFormat);
   }
   auto aligned_bytes_per_row = align(bytes_per_row_unaligned, alignment);

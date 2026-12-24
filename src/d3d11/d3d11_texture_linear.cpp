@@ -185,7 +185,7 @@ CreateDynamicLinearTexture2D(
     return E_FAIL;
   MTL_DXGI_FORMAT_DESC format;
   MTLQueryDXGIFormat(pDevice->GetMTLDevice(), pDesc->Format, format);
-  if (format.Flag & MTL_DXGI_FORMAT_BC) {
+  if ((format.Flag & MTL_DXGI_FORMAT_BC) || IsSubsampledFormat(format.PixelFormat)) {
     return E_FAIL;
   }
   if (format.Flag & MTL_DXGI_FORMAT_EMULATED_LINEAR_DEPTH_STENCIL) {
@@ -195,7 +195,7 @@ CreateDynamicLinearTexture2D(
   if (format.PixelFormat == WMTPixelFormatInvalid) {
     return E_FAIL;
   }
-  WMTTextureInfo info;
+  WMTTextureInfo info = {};
   D3D11_TEXTURE2D_DESC1 finalDesc;
   if (FAILED(CreateMTLTextureDescriptor(pDevice, pDesc, &finalDesc, &info))) {
     return E_INVALIDARG;
@@ -222,7 +222,7 @@ CreateDynamicLinearTexture1D(
     return E_FAIL;
   MTL_DXGI_FORMAT_DESC format;
   MTLQueryDXGIFormat(pDevice->GetMTLDevice(), pDesc->Format, format);
-  if (format.Flag & MTL_DXGI_FORMAT_BC) {
+  if ((format.Flag & MTL_DXGI_FORMAT_BC) || IsSubsampledFormat(format.PixelFormat)) {
     return E_FAIL;
   }
   if (format.Flag & MTL_DXGI_FORMAT_EMULATED_LINEAR_DEPTH_STENCIL) {
@@ -232,7 +232,7 @@ CreateDynamicLinearTexture1D(
   if (format.PixelFormat == WMTPixelFormatInvalid) {
     return E_FAIL;
   }
-  WMTTextureInfo info;
+  WMTTextureInfo info = {};
   D3D11_TEXTURE1D_DESC finalDesc;
   if (FAILED(CreateMTLTextureDescriptor(pDevice, pDesc, &finalDesc, &info))) {
     return E_INVALIDARG;
