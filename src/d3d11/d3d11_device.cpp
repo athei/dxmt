@@ -783,7 +783,7 @@ public:
                           D3D11_FORMAT_SUPPORT_CAST_WITHIN_BIT_LAYOUT;
 
       if (!(metal_format.Flag & (MTL_DXGI_FORMAT_BC | MTL_DXGI_FORMAT_DEPTH_PLANER | MTL_DXGI_FORMAT_STENCIL_PLANER))) {
-        outFormatSupport |= D3D11_FORMAT_SUPPORT_BUFFER | D3D11_FORMAT_SUPPORT_MIP_AUTOGEN;
+        outFormatSupport |= D3D11_FORMAT_SUPPORT_MIP_AUTOGEN;
       }
 
       if (metal_format.Flag & MTL_DXGI_FORMAT_BACKBUFFER) {
@@ -801,6 +801,10 @@ public:
     }
 
     auto Capability = GetMTLPixelFormatCapability(metal_format.PixelFormat);
+
+    if (any_bit_set(Capability & FormatCapability::TextureBufferRead)) {
+      outFormatSupport |= D3D11_FORMAT_SUPPORT_BUFFER;
+    }
 
     if (any_bit_set(Capability & FormatCapability::Color)) {
       outFormatSupport |= D3D11_FORMAT_SUPPORT_RENDER_TARGET;
@@ -824,7 +828,10 @@ public:
       outFormatSupport |= D3D11_FORMAT_SUPPORT_MULTISAMPLE_RENDERTARGET;
     }
 
-    if (any_bit_set(Capability & FormatCapability::Write)) {
+    // The R32 texels of an R32G32B32 buffer cannot be written as elements.
+    // B8G8R8A8_UNORM has the bit for its textures: Metal writes those, but no
+    // texture buffer, so a buffer refuses the view.
+    if (any_bit_set(Capability & FormatCapability::Write) && metal_format.BytesPerTexel != 12) {
       outFormatSupport |= D3D11_FORMAT_SUPPORT_TYPED_UNORDERED_ACCESS_VIEW;
     }
 
@@ -932,13 +939,14 @@ public:
         return E_INVALIDARG;
       }
       auto Capability = GetMTLPixelFormatCapability(metal_format.PixelFormat);
+      if (metal_format.BytesPerTexel == 12)
+        return S_OK;
 
-      if (any_bit_set(Capability & FormatCapability::TextureBufferRead)) {
-        info->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD;
-      }
-
+      // B8G8R8A8_UNORM is only read, which takes a shader resource view
       if (any_bit_set(Capability & FormatCapability::TextureBufferWrite)) {
         info->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_STORE;
+        if (any_bit_set(Capability & FormatCapability::TextureBufferRead))
+          info->OutFormatSupport2 |= D3D11_FORMAT_SUPPORT2_UAV_TYPED_LOAD;
       }
 
       if (any_bit_set(Capability & FormatCapability::TextureBufferReadWrite)) {

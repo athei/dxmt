@@ -43,6 +43,12 @@ enum SM50_BINDING_INDEX: uint32_t {
   SM50_BINDING_INDEX_STATIC_SAMPLERS = 1,
 };
 
+/* The metadata of a typed buffer view is its first texel and, in the high half,
+   its element count. Metal has no 96-bit pixel format, so a view in an
+   R32G32B32 format is one of R32 texels, three to an element, which this bit
+   of the count says. A view has at most 2^27 elements. */
+#define SM50_TYPED_BUFFER_RGB32 (1u << 31)
+
 enum MTL_SM50_SHADER_ARGUMENT_FLAG : uint32_t {
   MTL_SM50_SHADER_ARGUMENT_BUFFER = 1 << 0,
   MTL_SM50_SHADER_ARGUMENT_TEXTURE = 1 << 1,

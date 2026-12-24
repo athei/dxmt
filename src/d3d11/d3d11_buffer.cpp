@@ -223,12 +223,20 @@ public:
         ERR("D3D11Buffer::CreateShaderResourceView: not an ordinary or packed format: ", finalDesc.Format);
         return E_FAIL;
       }
-
       view_format = format.PixelFormat;
+      if (!any_bit_set(m_parent->GetMTLPixelFormatCapability(view_format) & FormatCapability::TextureBufferRead)) {
+        WARN("D3D11Buffer::CreateShaderResourceView: Metal has no texture buffer of format ", finalDesc.Format);
+        return E_INVALIDARG;
+      }
+
       offset = finalDesc.Buffer.FirstElement * format.BytesPerTexel;
       size = finalDesc.Buffer.NumElements * format.BytesPerTexel;
       viewElementOffset = finalDesc.Buffer.FirstElement;
       viewElementWidth = finalDesc.Buffer.NumElements;
+      if (format.BytesPerTexel == 12) {
+        viewElementOffset *= 3;
+        viewElementWidth |= SM50_TYPED_BUFFER_RGB32;
+      }
     }
 
     if (!ppView) {
@@ -301,8 +309,14 @@ public:
         ERR("D3D11Buffer::CreateUnorderedAccessView: not an ordinary or packed format: ", finalDesc.Format);
         return E_FAIL;
       }
-
       view_format = format.PixelFormat;
+      // D3D11 has no unordered access to R32G32B32 formats either
+      if (format.BytesPerTexel == 12 ||
+          !any_bit_set(m_parent->GetMTLPixelFormatCapability(view_format) & FormatCapability::TextureBufferWrite)) {
+        WARN("D3D11Buffer::CreateUnorderedAccessView: no typed buffer writes in format ", finalDesc.Format);
+        return E_INVALIDARG;
+      }
+
       offset = finalDesc.Buffer.FirstElement * format.BytesPerTexel;
       size = finalDesc.Buffer.NumElements * format.BytesPerTexel;
       viewElementOffset = finalDesc.Buffer.FirstElement;

@@ -286,23 +286,6 @@ _MTLDevice_newTexture(void *obj) {
   return STATUS_SUCCESS;
 }
 
-static NTSTATUS
-_MTLBuffer_newTexture(void *obj) {
-  struct unixcall_mtlbuffer_newtexture *params = obj;
-  id<MTLBuffer> buffer = (id<MTLBuffer>)params->buffer;
-  struct WMTTextureInfo *info = params->info.ptr;
-  MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
-  fill_texture_descriptor(desc, info);
-
-  id<MTLTexture> ret = [buffer newTextureWithDescriptor:desc offset:params->offset bytesPerRow:params->bytes_per_row];
-  params->ret = (obj_handle_t)ret;
-  info->gpu_resource_id = [ret gpuResourceID]._impl;
-  info->mach_port = 0;
-
-  [desc release];
-  return STATUS_SUCCESS;
-}
-
 static inline MTLTextureSwizzleChannels
 to_metal_swizzle(struct WMTTextureSwizzleChannels swizzle, enum WMTPixelFormat format) {
   return MTLTextureSwizzleChannelsMake(
@@ -311,6 +294,31 @@ to_metal_swizzle(struct WMTTextureSwizzleChannels swizzle, enum WMTPixelFormat f
       (MTLTextureSwizzle)DECODE_FORMAT_COMPONENT_SWIZZLE(format, 2, swizzle.b),
       (MTLTextureSwizzle)DECODE_FORMAT_COMPONENT_SWIZZLE(format, 3, swizzle.a)
   );
+}
+
+static NTSTATUS
+_MTLBuffer_newTexture(void *obj) {
+  struct unixcall_mtlbuffer_newtexture *params = obj;
+  id<MTLBuffer> buffer = (id<MTLBuffer>)params->buffer;
+  struct WMTTextureInfo *info = params->info.ptr;
+  MTLTextureDescriptor *desc = [[MTLTextureDescriptor alloc] init];
+  fill_texture_descriptor(desc, info);
+  // other textures of a buffer get their swizzle with a view
+  if (info->type == WMTTextureTypeTextureBuffer)
+    desc.swizzle = to_metal_swizzle(
+        (struct WMTTextureSwizzleChannels){
+            WMTTextureSwizzleRed, WMTTextureSwizzleGreen, WMTTextureSwizzleBlue, WMTTextureSwizzleAlpha
+        },
+        info->pixel_format
+    );
+
+  id<MTLTexture> ret = [buffer newTextureWithDescriptor:desc offset:params->offset bytesPerRow:params->bytes_per_row];
+  params->ret = (obj_handle_t)ret;
+  info->gpu_resource_id = [ret gpuResourceID]._impl;
+  info->mach_port = 0;
+
+  [desc release];
+  return STATUS_SUCCESS;
 }
 
 static NTSTATUS

@@ -137,7 +137,9 @@ Buffer::prepareAllocationViews(BufferAllocation *allocation) {
     auto usage = WMTTextureUsageShaderRead;
     if (!allocation->flags().test(BufferAllocationFlag::GpuReadonly) &&
        ( allocation->flags().test(BufferAllocationFlag::GpuManaged) ||  allocation->flags().test(BufferAllocationFlag::GpuPrivate))) {
-      usage |= WMTTextureUsageShaderWrite;
+      // the one texture buffer format Metal only reads
+      if (ORIGINAL_FORMAT(format) != WMTPixelFormatBGRA8Unorm)
+        usage |= WMTTextureUsageShaderWrite;
       if (format == WMTPixelFormatR32Uint || format == WMTPixelFormatR32Sint ||
           (format == WMTPixelFormatRG32Uint && device_.supportsFamily(WMTGPUFamilyApple8))) {
         usage |= WMTTextureUsageShaderAtomic;

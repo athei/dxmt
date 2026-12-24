@@ -23,6 +23,7 @@
 #include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/Value.h"
 
+#include "../airconv_public.h"
 #include "../dxbc_instructions.hpp"
 #include "adt.hpp"
 #include "air_builder.hpp"
@@ -476,7 +477,14 @@ public:
 
   llvm::Value *
   DecodeTextureBufferElement(llvm::Value *Metadata) {
-    return ir.CreateTrunc(ir.CreateLShr(Metadata, 32uLL), air.getIntTy());
+    return ir.CreateAnd(
+        ir.CreateTrunc(ir.CreateLShr(Metadata, 32uLL), air.getIntTy()), uint64_t(~SM50_TYPED_BUFFER_RGB32)
+    );
+  }
+
+  llvm::Value *
+  DecodeTextureBufferRGB32(llvm::Value *Metadata) {
+    return ir.CreateIsNotNull(ir.CreateAnd(Metadata, uint64_t(SM50_TYPED_BUFFER_RGB32) << 32));
   }
 
   llvm::Value *ClampArrayIndex(llvm::Value *ShaderValue, llvm::Value *Metadata);

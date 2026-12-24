@@ -1364,12 +1364,15 @@ Converter::operator()(const InstLoad &load) {
   llvm::Value *SampleIndex = nullptr;
   llvm::Constant *Offset = nullptr;
   llvm::Value *OOB = nullptr;
+  llvm::Value *RGB32 = nullptr;
 
   switch (Tex->Logical) {
   case Texture::texture_buffer:
-    Address = LoadOperand(load.src_address, kMaskComponentX);
-    Offset = air.getInt(load.offsets[0]);
-    OOB = ir.CreateICmpUGE(ir.CreateAdd(Address, Offset), DecodeTextureBufferElement(Tex->Metadata));
+    Address = ir.CreateAdd(LoadOperand(load.src_address, kMaskComponentX), air.getInt(load.offsets[0]));
+    Offset = air.getInt(0);
+    OOB = ir.CreateICmpUGE(Address, DecodeTextureBufferElement(Tex->Metadata));
+    RGB32 = DecodeTextureBufferRGB32(Tex->Metadata);
+    Address = ir.CreateMul(Address, ir.CreateSelect(RGB32, air.getInt(3), air.getInt(1)));
     Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
     break;
   case Texture::texture1d:
@@ -1425,6 +1428,33 @@ Converter::operator()(const InstLoad &load) {
 
   auto [Value, Residency] =
       air.CreateRead(Tex->Texture, Tex->Handle, Address, ArrayIndex, SampleIndex, LOD, Tex->GlobalCoherent);
+
+  // An R32G32B32 element's green and blue are the next two R32 texels. Its
+  // alpha is the 1 that R32 reads.
+  mask_t Used = MemoryAccessMask(GetMask(load.dst), Tex->Swizzle);
+  if (RGB32 && (Used & (kMaskComponentY | kMaskComponentZ))) {
+    auto &Context = ir.getContext();
+    auto FirstBB = ir.GetInsertBlock();
+    auto RestBB = llvm::BasicBlock::Create(Context, "rgb32_rest", FirstBB->getParent());
+    auto DoneBB = llvm::BasicBlock::Create(Context, "rgb32_done", FirstBB->getParent());
+    ir.CreateCondBr(RGB32, RestBB, DoneBB);
+    ir.SetInsertPoint(RestBB);
+    llvm::Value *Element = Value;
+    for (unsigned i = 1; i < 3; i++) {
+      if (!(Used & (1 << i)))
+        continue;
+      auto Next = ir.CreateSelect(OOB, Address, ir.CreateAdd(Address, air.getInt(i)));
+      auto Texel =
+          air.CreateRead(Tex->Texture, Tex->Handle, Next, ArrayIndex, SampleIndex, LOD, Tex->GlobalCoherent).first;
+      Element = ir.CreateInsertElement(Element, ir.CreateExtractElement(Texel, uint64_t(0)), i);
+    }
+    ir.CreateBr(DoneBB);
+    ir.SetInsertPoint(DoneBB);
+    auto Merged = ir.CreatePHI(Value->getType(), 2);
+    Merged->addIncoming(Value, FirstBB);
+    Merged->addIncoming(Element, RestBB);
+    Value = Merged;
+  }
 
   StoreOperand(load.dst, MaskSwizzle(Value, GetMask(load.dst), Tex->Swizzle));
 }
