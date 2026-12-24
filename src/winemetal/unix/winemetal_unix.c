@@ -2494,6 +2494,9 @@ _MetalLayer_getEDRValue(void *obj) {
   value->maximum_edr_color_component_value = 1.0;
   value->maximum_potential_edr_color_component_value = 1.0;
 
+  /* The application's thread calls this and has no pool: the view and the
+     window, which the getters autorelease, would live as long as the thread. */
+  @autoreleasepool {
   if (![layer.delegate isKindOfClass:NSView.class])
     return STATUS_SUCCESS;
 
@@ -2509,6 +2512,7 @@ _MetalLayer_getEDRValue(void *obj) {
   value->maximum_edr_color_component_value =
       layer.wantsExtendedDynamicRangeContent ? screen.maximumExtendedDynamicRangeColorComponentValue : 1.0;
   value->maximum_potential_edr_color_component_value = screen.maximumPotentialExtendedDynamicRangeColorComponentValue;
+  }
 
   return STATUS_SUCCESS;
 }
