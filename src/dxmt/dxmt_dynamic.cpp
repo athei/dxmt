@@ -64,7 +64,8 @@ DynamicBuffer::recycle(uint64_t current_seq_id, Rc<BufferAllocation> &&allocatio
 
 uint32_t
 DynamicBuffer::nextSuballocation() {
-  if (name_->hasSuballocatoin(name_suballocation_ + 1)) {
+  /* Each run of the list goes back to its own last suballocation, and the GPU can still read those after it. */
+  if (!owned_by_command_list_ && name_->hasSuballocatoin(name_suballocation_ + 1)) {
     return ++name_suballocation_;
   }
   return 0;

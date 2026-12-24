@@ -1,6 +1,7 @@
 #pragma once
 #include "dxmt_buffer.hpp"
 #include "dxmt_texture.hpp"
+#include <atomic>
 #include <queue>
 
 namespace dxmt {
@@ -49,7 +50,8 @@ private:
   dxmt::mutex mutex_;
   Rc<BufferAllocation> name_;
   uint32_t name_suballocation_ = 0;
-  bool owned_by_command_list_ = false;
+  /* Set while a command list can run again and use the suballocations of name_ from the first on. */
+  std::atomic<bool> owned_by_command_list_ = false;
 };
 
 class DynamicLinearTexture {
