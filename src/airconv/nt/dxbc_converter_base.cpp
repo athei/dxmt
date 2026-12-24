@@ -1483,8 +1483,8 @@ Converter::operator()(const InstLoadUAVTyped &load) {
 
   auto [Value, Residency] =
       air.CreateRead(Tex->Texture, Tex->Handle, Address, ArrayIndex, SampleIndex, air.getInt(0), Tex->GlobalCoherent);
-  if (ReadWrite && Block->reads_before_atomic.contains(load.src_uav.range_id))
-    MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), StoreFence::BeforeAtomic);
+  if (auto Fence = Block->read_fences.find(load.src_uav.range_id); ReadWrite && Fence != Block->read_fences.end())
+    MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), Fence->second);
 
   StoreOperand(load.dst, MaskSwizzle(Value, GetMask(load.dst), Tex->Swizzle));
 }

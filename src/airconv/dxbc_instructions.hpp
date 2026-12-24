@@ -855,11 +855,11 @@ public:
   std::vector<AtomicDstOperandUAV> fences;
   /* Set by find_atomic_stores: the textures whose stores in the block are atomic, those whose stores or reads in it
      need a fence before them because of an earlier atomic, and those whose reads need one after them because of a
-     later one. */
+     later store or atomic. */
   std::set<uint32_t> atomic_stores;
   std::set<uint32_t> stores_after_atomic;
   std::set<uint32_t> reads_after_atomic;
-  std::set<uint32_t> reads_before_atomic;
+  std::map<uint32_t, llvm::air::StoreFence> read_fences;
   /* Set by find_atomic_stores: a fence over device memory at the end of the block, in front of a loop. */
   bool memory_fence = false;
 
