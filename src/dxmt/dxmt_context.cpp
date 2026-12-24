@@ -1934,7 +1934,9 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
     auto r1 = reinterpret_cast<RenderEncoderData *>(latter);
     auto r0 = reinterpret_cast<RenderEncoderData *>(former);
 
-    if (isEncoderSignatureMatched(r0, r1) &&
+    // some passes take one entry more than their counts say, so each merged one keeps a draw's room free
+    const uint32_t rectangles = r0->rectangles + r1->rectangles + r0->viewport_count + 1;
+    if (isEncoderSignatureMatched(r0, r1) && !r1->keep_apart && rectangles <= kPassRectangles &&
         // can't merge if latter's vertex wait for former's fragment
         !r1->fence_wait_vertex.intersectedWith(r0->fence_update)) {
       for (unsigned i = 0; i < r0->render_target_count; i++) {
@@ -1978,6 +1980,9 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
         r0->cmd_head.next.set(nullptr);
         r0->cmd_tail = (wmtcmd_base *)&r0->cmd_head;
       }
+      r1->rectangles = rectangles;
+      r1->viewport_count = std::max(r0->viewport_count, r1->viewport_count);
+      r1->keep_apart = r0->keep_apart;
       r1->use_tessellation = r0->use_tessellation || r1->use_tessellation;
       r1->use_geometry = r0->use_geometry || r1->use_geometry;
       std::move(

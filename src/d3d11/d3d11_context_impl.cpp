@@ -5183,7 +5183,11 @@ public:
       auto allocated_encoder_argbuf_size = std::make_unique<uint64_t>(0);
       allocated_encoder_argbuf_size_ = allocated_encoder_argbuf_size.get();
 
+      pass_rectangles_ = 0;
+      pass_uavs_ = false;
+
       EmitST([rtvs = std::move(rtvs), dsv = std::move(dsv_info), effective_render_target, uav_only,
+            keep_apart = std::exchange(pass_full_, false),
             render_target_height, render_target_width, sample_count,
             render_target_array, encoder_argbuf_size = std::move(allocated_encoder_argbuf_size)](ArgumentEncodingContext &ctx) {
         auto pool = WMT::MakeAutoreleasePool();
@@ -5228,6 +5232,7 @@ public:
         info.render_target_height = render_target_height;
         info.render_target_width = render_target_width;
         info.render_target_array_length = render_target_array;
+        info.keep_apart = keep_apart;
         info.tile_barrier_pso_key.raster_sample_count = sample_count;
       });
     }
@@ -5627,6 +5632,15 @@ public:
     return DrawCallStatus::Ordinary;
   }
 
+  /* What the draw takes of kPassRectangles at most. The encoding thread knows which draws get a tile dispatch, but cannot
+     end the pass, so each counts that is after one with UAVs in its pass or has some. */
+  uint32_t
+  DrawRectangles() {
+    const uint32_t count = state_.Rasterizer.NumViewports;
+    return (dirty_state.any(DirtyState::Viewport) ? count : 0) + (dirty_state.any(DirtyState::Scissors) ? count : 0) +
+           (pass_uavs_ || state_.OutputMerger.UAVs.any_bound() ? count + 1 : 0);
+  }
+
   template <bool IndexedDraw>
   DrawCallStatus
   PreDraw() {
@@ -5635,9 +5649,16 @@ public:
       if (!state_.InputAssembler.IndexBuffer)
         return DrawCallStatus::Invalid;
     }
+    if (pass_rectangles_ + DrawRectangles() > kPassRectangles) {
+      pass_full_ = true;
+      InvalidateCurrentPass(true);
+    }
     if (status = FinalizeCurrentRenderPipeline<IndexedDraw>(); status == DrawCallStatus::Invalid) {
       return status;
     }
+    // of the pass the draw is in, which can be a new one
+    pass_rectangles_ += DrawRectangles();
+    pass_uavs_ |= state_.OutputMerger.UAVs.any_bound();
     UpdateVertexBuffer();
     UpdateSOTargets();
     if (dirty_state.any(DirtyState::DepthStencilState)) {
@@ -5693,6 +5714,9 @@ public:
                         d3dViewport.Height,   d3dViewport.MinDepth, d3dViewport.MaxDepth};
       }
       EmitST([viewports = std::move(viewports)](ArgumentEncodingContext& enc) {
+        auto encoder = enc.currentRenderEncoder();
+        encoder->viewport_count = viewports.size();
+        encoder->rectangles += viewports.size();
         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setviewports>();
         cmd.type = WMTRenderCommandSetViewports;
         cmd.viewports.set(viewports.data());
@@ -5724,6 +5748,7 @@ public:
         }
       }
       EmitST([scissors = std::move(scissors)](ArgumentEncodingContext& enc) {
+        enc.currentRenderEncoder()->rectangles += scissors.size();
         auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setscissorrects>();
         cmd.type = WMTRenderCommandSetScissorRects;
         cmd.scissor_rects.set(scissors.data());
@@ -5921,6 +5946,11 @@ protected:
   MTLD3D11Device *device;
   CommandBufferState cmdbuf_state = CommandBufferState::Idle;
   CommandBufferState previous_render_pipeline_state = CommandBufferState::Idle;
+  /* What the draws of the open render pass took of kPassRectangles at most, whether one of them had UAVs, and whether the
+     last pass ended for want of room */
+  uint32_t pass_rectangles_ = 0;
+  bool pass_uavs_ = false;
+  bool pass_full_ = false;
   /* ShaderDepthBias of the last pipeline */
   bool shader_depth_bias_ = false;
   /* IndexBufferFormat of the last tessellation or geometry pipeline: their

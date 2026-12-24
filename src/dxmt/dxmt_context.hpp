@@ -435,6 +435,12 @@ struct RenderEncoderStencilAttachmentData {
   uint8_t clear_stencil;
 };
 
+/* The scissors a render pass with several viewports can take. Metal's driver keeps them in a store of 65535 and calls
+   abort() in the draw that fills it (FB26113657): as many for each set as the pass has viewports, and for each tile
+   dispatch one, and all of them again for the draw after it. Viewports have such a store as well. One count of both is
+   kept, which ends a pass before either can be full. */
+constexpr uint32_t kPassRectangles = 65535;
+
 struct RenderEncoderData : EncoderData {
   std::array<RenderEncoderColorAttachmentData, 8> colors;
   RenderEncoderDepthAttachmentData depth;
@@ -463,6 +469,12 @@ struct RenderEncoderData : EncoderData {
   bool use_visibility_result = 0;
   bool use_tessellation = 0;
   bool use_geometry = 0;
+  /* What the pass took of kPassRectangles, and its viewports */
+  uint32_t rectangles = 0;
+  uint32_t viewport_count = 1;
+  /* The pass before had no room for more rectangles. Its last draw and this one's first can need a tile dispatch
+     between them, so the two are not merged. */
+  bool keep_apart = 0;
   /* pre-raster memory barriers encoded so far */
   uint32_t pre_raster_barriers = 0;
   TileBarrierPSOKey tile_barrier_pso_key = {};

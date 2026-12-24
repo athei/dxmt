@@ -428,7 +428,9 @@ TileBarrierContext::TileBarrierContext(WMT::Device device, InternalCommandLibrar
 
 void
 TileBarrierContext::dispatch() {
-  if (auto tile_pso = getPSO(ctx_.currentRenderEncoder()->tile_barrier_pso_key)) {
+  auto encoder = ctx_.currentRenderEncoder();
+  if (auto tile_pso = getPSO(encoder->tile_barrier_pso_key)) {
+    encoder->rectangles += encoder->viewport_count + 1;
     auto &cmd_pso = ctx_.encodeRenderCommand<wmtcmd_render_setpso>();
     cmd_pso.type = WMTRenderCommandSetPSO;
     cmd_pso.pso = tile_pso;
@@ -438,7 +440,7 @@ TileBarrierContext::dispatch() {
     cmd_dispatch.width = kBarrierTileSize;
     cmd_dispatch.height = kBarrierTileSize;
 
-    if (auto pso_recover = ctx_.currentRenderEncoder()->last_pso) {
+    if (auto pso_recover = encoder->last_pso) {
       auto &cmd_recover = ctx_.encodeRenderCommand<wmtcmd_render_setpso>();
       cmd_recover.type = WMTRenderCommandSetPSO;
       cmd_recover.pso = pso_recover;
