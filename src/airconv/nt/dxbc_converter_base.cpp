@@ -2452,12 +2452,9 @@ llvm::Value *
 Converter::LoadAtomicOpAddress(const AtomicBufferResourceHandle &Handle, const SrcOperand &Address) {
   if (Handle.StructureStride > 0) {
     auto Address2D = LoadOperand(Address, kMaskVecXY);
-    return ir.CreateLShr(
-        ir.CreateAdd(
-            ir.CreateMul(ir.getInt32(Handle.StructureStride), ExtractElement(Address2D, 0)),
-            ExtractElement(Address2D, 1)
-        ),
-        2
+    return ir.CreateAdd(
+        ir.CreateMul(ir.getInt32(Handle.StructureStride >> 2), ExtractElement(Address2D, 0)),
+        ir.CreateLShr(ExtractElement(Address2D, 1), 2)
     );
   }
   auto Address1D = LoadOperand(Address, kMaskComponentX);
@@ -2511,7 +2508,7 @@ Converter::operator()(const InstAtomicBinOp &atomic) {
 
   if (Buf) {
     auto IntPtrOffset = LoadAtomicOpAddress(Buf.getValue(), atomic.dst_address);
-    auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset});
+    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.getValue(), IntPtrOffset);
     auto Value = air.CreateAtomicRMW(Op, Ptr, LoadOperand(atomic.src, kMaskComponentX));
     StoreOperand(atomic.dst_original, Value);
     return;
@@ -2576,7 +2573,7 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
 
   if (Buf) {
     auto IntPtrOffset = LoadAtomicOpAddress(Buf.getValue(), atomic.dst_address);
-    auto Ptr = ir.CreateGEP(ir.getInt32Ty(), Buf->Pointer, {IntPtrOffset});
+    auto Ptr = CreateGEPInt32WithBoundCheck(Buf.getValue(), IntPtrOffset);
     auto Compared = LoadOperand(atomic.src0, kMaskComponentX);
     StoreOperand(atomic.dst, air.CreateAtomicCmpXchg(Ptr, Compared, LoadOperand(atomic.src1, kMaskComponentX)));
     return;
@@ -2587,10 +2584,12 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
   if (Tex) {
     llvm::Value *Address = nullptr;
     llvm::Value *ArrayIndex = nullptr;
+    llvm::Value *OOB = nullptr;
 
     switch (Tex->Logical) {
     case Texture::texture_buffer:
       Address = LoadOperand(atomic.dst_address, kMaskComponentX);
+      OOB = ir.CreateICmpUGE(Address, DecodeTextureBufferElement(Tex->Metadata));
       Address = ir.CreateAdd(Address, DecodeTextureBufferOffset(Tex->Metadata));
       break;
     case Texture::texture1d:
@@ -2615,6 +2614,8 @@ Converter::operator()(const InstAtomicImmCmpExchange &atomic) {
     default:
       return;
     }
+    if (OOB)
+      Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
     auto [Value, Flag_DISCARDED] = air.CreateAtomicCmpXchg(
         Tex->Texture, Tex->Handle, Address, LoadOperand(atomic.src0, kMaskAll), LoadOperand(atomic.src1, kMaskAll),
         ArrayIndex
