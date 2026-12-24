@@ -8,6 +8,7 @@
 #include "llvm/Analysis/ValueTracking.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
+#include "llvm/IR/IRBuilder.h"
 #include "llvm/IR/InstIterator.h"
 #include "llvm/IR/Instructions.h"
 #include "llvm/IR/IntrinsicInst.h"
@@ -581,6 +582,123 @@ DropTextureFencesPass::run(Function &F, FunctionAnalysisManager &AM) {
   for (auto *Fence : Needless)
     Fence->eraseFromParent();
 
+  PreservedAnalyses Preserved;
+  Preserved.preserveSet<CFGAnalyses>();
+  return Preserved;
+}
+
+/* The fragment function's sample index, or null. */
+static Argument *
+SampleIndex(const Function &F) {
+  auto *Entries = F.getParent()->getNamedMetadata("air.fragment");
+  if (!Entries)
+    return nullptr;
+  for (auto *Entry : Entries->operands())
+    if (mdconst::dyn_extract_or_null<Function>(Entry->getOperand(0)) == &F)
+      for (auto &Input : cast<MDNode>(Entry->getOperand(2))->operands())
+        if (any_of(cast<MDNode>(Input)->operands(), [](auto &Part) {
+              auto *Name = dyn_cast<MDString>(Part);
+              return Name && Name->getString() == "air.sample_id";
+            }))
+          return F.getArg(mdconst::extract<ConstantInt>(cast<MDNode>(Input)->getOperand(0))->getZExtValue());
+  return nullptr;
+}
+
+/**
+ * Makes the read's first coordinate depend on the sample: the index shifted by 8 is 0 for each, which Metal's compiler
+ * does not know.
+ */
+static void
+ReadPerSample(CallInst *Read, Value *Sample) {
+  IRBuilder<> Builder(Read);
+  auto *Position = Read->getArgOperand(1);
+  auto *Nothing = Builder.CreateLShr(Sample, 8);
+  if (!Position->getType()->isVectorTy())
+    Read->setArgOperand(1, Builder.CreateAdd(Position, Nothing));
+  else
+    Read->setArgOperand(1, Builder.CreateInsertElement(
+                               Position, Builder.CreateAdd(Builder.CreateExtractElement(Position, uint64_t(0)), Nothing),
+                               uint64_t(0)
+                           ));
+}
+
+/**
+ * Whether what the read returns can decide a branch in the loop, so the loop can wait for it. It can also get there
+ * through memory of the thread, which is not followed.
+ */
+static bool
+DecidesBranch(Instruction *Read, const Loop &L) {
+  constexpr unsigned Device = 1;
+  SmallPtrSet<Instruction *, 16> Seen{Read};
+  SmallVector<Instruction *, 16> Next{Read};
+  while (!Next.empty())
+    for (auto *User : Next.pop_back_val()->users()) {
+      auto *I = cast<Instruction>(User);
+      if (!L.contains(I) || !Seen.insert(I).second)
+        continue;
+      auto *Store = dyn_cast<StoreInst>(I);
+      if (I->isTerminator() || (Store && Store->getPointerAddressSpace() != Device))
+        return true;
+      if (auto *Call = dyn_cast<CallInst>(I); Call && (!Call->getCalledFunction() || !Call->getCalledFunction()->isDeclaration()))
+        return true;
+      Next.push_back(I);
+    }
+  return false;
+}
+
+/**
+ * Whether the thread can have written before the read what the read has to return: an own store to the texture or atomic
+ * on it. A coherent read also has to return what another thread stored, once an atomic or a barrier told of it.
+ */
+static bool
+FollowsWrite(CallInst *Read, ArrayRef<CallInst *> Writes, const LoopInfo &LI, const DataLayout &DL) {
+  const bool Coherent = Callee(*Read).contains(".device_coherent");
+  Slot Texture(Read->getArgOperand(0), DL);
+  return any_of(Writes, [&](CallInst *Write) {
+    return (Coherent || (IsWrite(*Write) && !Texture.Different(Slot(Write->getArgOperand(0), DL)))) &&
+           isPotentiallyReachable(Write, Read, nullptr, nullptr, &LI);
+  });
+}
+
+PreservedAnalyses
+KeepReadsInLoopsPass::run(Function &F, FunctionAnalysisManager &AM) {
+  auto *Sample = SampleIndex(F);
+  if (!Sample)
+    return PreservedAnalyses::all();
+  SmallVector<CallInst *, 8> Reads, Writes;
+  for (auto &I : instructions(F)) {
+    auto *Call = dyn_cast<CallInst>(&I);
+    if (!Call)
+      continue;
+    if (IsWrite(*Call) || IsMemoryFence(*Call) ||
+        (Callee(*Call).startswith("air.atomic.global.") && !Callee(*Call).startswith("air.atomic.global.load")))
+      Writes.push_back(Call);
+    if (!IsRead(*Call) || Call->use_empty())
+      continue;
+    /* The converter has a texture fence before each read of a UAV. */
+    auto *Before = dyn_cast_or_null<CallInst>(Call->getPrevNonDebugInstruction());
+    if (Before && Callee(*Before).startswith("air.fence_texture"))
+      Reads.push_back(Call);
+  }
+  if (Reads.empty())
+    return PreservedAnalyses::all();
+
+  auto &LI = AM.getResult<LoopAnalysis>(F);
+  ReversePostOrderTraversal<Function *> Order(&F);
+  /* An irreducible cycle is no loop to LoopInfo. */
+  if (!containsIrreducibleCFG<BasicBlock *>(Order, LI)) {
+    Texels Texels(AM.getResult<ScalarEvolutionAnalysis>(F), LI, F.getParent()->getDataLayout());
+    erase_if(Reads, [&](CallInst *Read) {
+      if (FollowsWrite(Read, Writes, LI, F.getParent()->getDataLayout()))
+        return false;
+      auto *L = LI.getLoopFor(Read->getParent());
+      return !L || !DecidesBranch(Read, *L->getOutermostLoop()) || Texels.Apart(Read, Read);
+    });
+  }
+  if (Reads.empty())
+    return PreservedAnalyses::all();
+  for (auto *Read : Reads)
+    ReadPerSample(Read, Sample);
   PreservedAnalyses Preserved;
   Preserved.preserveSet<CFGAnalyses>();
   return Preserved;

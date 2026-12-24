@@ -30,4 +30,15 @@ class DropTextureFencesPass : public PassInfoMixin<DropTextureFencesPass> {
 public:
   PreservedAnalyses run(Function &F, FunctionAnalysisManager &AM);
 };
+
+/**
+ * Keeps a read of a UAV's texel where it is, if it is in a loop that can wait for its value, or follows a write that it
+ * can show. In a fragment function that runs once per sample Metal does what is the same for all samples once, at the
+ * start: the read, and with it the texture fence that keeps it in place at one sample. It depends on the sample here, as
+ * far as Metal knows.
+ */
+class KeepReadsInLoopsPass : public PassInfoMixin<KeepReadsInLoopsPass> {
+public:
+  PreservedAnalyses run(Function &F, FunctionAnalysisManager &AM);
+};
 } // namespace llvm::air

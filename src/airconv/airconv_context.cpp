@@ -146,6 +146,7 @@ runOptimizationPasses(llvm::Module &M) {
 
     GlobalCleanupPM.addPass(air::Lower16BitTexReadPass());
     GlobalCleanupPM.addPass(air::DropTextureFencesPass());
+    GlobalCleanupPM.addPass(air::KeepReadsInLoopsPass());
     GlobalCleanupPM.addPass(air::SimdgroupImplicitMemBarrierPass());
 
     MPM.addPass(createModuleToFunctionPassAdaptor(std::move(GlobalCleanupPM), true /* ? */));
