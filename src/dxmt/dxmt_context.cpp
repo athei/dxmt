@@ -909,7 +909,9 @@ ArgumentEncodingContext::encodeShaderResources(
     }
     case SM50BindingType::UAV: {
       auto &uav = UAVBindingSet[arg.SM50BindingSlot];
-      bool read = (arg.Flags >> 10) & 1, write = (arg.Flags >> 10) & 2;
+      // A shader can use a UAV's counter alone. Metal fails the command buffer
+      // for a resource with neither usage.
+      bool write = (arg.Flags >> 10) & 2, read = !write || ((arg.Flags >> 10) & 1);
       const auto slot_bit = 1ull << arg.SM50BindingSlot;
       int access_flags = ((arg.Flags >> 10) & 3) | ResourceAccess::UAV |
                          (reflection->UAVLoadMask & slot_bit ? ResourceAccess::Load : 0) |
