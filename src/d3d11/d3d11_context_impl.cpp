@@ -3529,6 +3529,7 @@ public:
   OMSetDepthStencilState(ID3D11DepthStencilState *pDepthStencilState, UINT StencilRef) override {
     std::lock_guard<mutex_t> lock(mutex);
 
+    bool was_enabled = DepthStencilEnabled();
     if (auto expected = com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState)) {
       state_.OutputMerger.DepthStencilState = expected.ptr();
     } else {
@@ -3536,6 +3537,9 @@ public:
     }
     state_.OutputMerger.StencilRef = StencilRef;
     dirty_state.set(DirtyState::DepthStencilState);
+    // Without a pixel shader the pipeline rasterizes only with a depth or stencil test
+    if (DepthStencilEnabled() != was_enabled && !state_.ShaderStages[PipelineStage::Pixel].Shader)
+      InvalidateRenderPipeline();
   }
 
   void
@@ -5344,14 +5348,11 @@ public:
     Desc.DepthStencilFormat =
         state_.OutputMerger.DSV ? state_.OutputMerger.DSV->pixelFormat() : WMTPixelFormatInvalid;
     Desc.TopologyClass = to_metal_primitive_topology(state_.InputAssembler.Topology);
-    bool ds_enabled =
-        (state_.OutputMerger.DepthStencilState ? state_.OutputMerger.DepthStencilState : default_depth_stencil_state)
-            ->IsEnabled();
     // FIXME: corner case: DSV is not bound or missing planar
     // The vertex shader writes stream 0 alone, so another rasterized stream
     // rasterizes nothing
     Desc.RasterizationEnabled =
-        (PS || ds_enabled) &&
+        (PS || DepthStencilEnabled()) &&
         (!Desc.SOLayout || (Desc.GeometryShader ? Desc.SOLayout->RasterizedStream() != D3D11_SO_NO_RASTERIZED_STREAM
                                                 : Desc.SOLayout->RasterizedStream() == 0));
     if (!Desc.RasterizationEnabled)
@@ -5370,6 +5371,12 @@ public:
     Desc.IndexBufferFormat = GetIndexBufferFormat<IndexedDraw>();
     Desc.SampleCount = state_.OutputMerger.SampleCount;
     Desc.ShaderDepthBias = UseShaderDepthBias(Desc);
+  }
+
+  bool
+  DepthStencilEnabled() {
+    return (state_.OutputMerger.DepthStencilState ? state_.OutputMerger.DepthStencilState : default_depth_stencil_state)
+        ->IsEnabled();
   }
 
   bool
