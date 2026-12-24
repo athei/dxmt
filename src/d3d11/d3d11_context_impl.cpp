@@ -5140,6 +5140,9 @@ public:
   ClearDepthStencilView(D3D11DepthStencilView *pDepthStencilView, UINT ClearFlags, FLOAT Depth, UINT8 Stencil) {
     if (ClearFlags == 0)
       return;
+    // Direct3D clamps the depth, Metal's API validation refuses one outside
+    // of 0 to 1
+    Depth = std::fmin(std::fmax(Depth, 0.0f), 1.0f);
     InvalidateCurrentPass();
     WritesShared(pDepthStencilView->resource_.ptr());
     auto &props = pDepthStencilView->description();
