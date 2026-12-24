@@ -49,6 +49,10 @@ struct UnorderedAccessViewInfo {
   shader::common::ResourceType resource_type;
   bool read = false;
   bool written = false;
+  // How: a query of the size reads but loads nothing, and an atomic reads and writes
+  bool loaded = false;
+  bool stored = false;
+  bool atomic = false;
   bool global_coherent = false;
   bool rasterizer_order = false;
   bool with_counter = false;

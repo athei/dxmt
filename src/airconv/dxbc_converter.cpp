@@ -1162,6 +1162,9 @@ AIRCONV_API int SM50Initialize(
   uint16_t binding_cbuffer_mask = 0;
   uint16_t binding_sampler_mask = 0;
   uint64_t binding_uav_mask = 0;
+  uint64_t binding_uav_load_mask = 0;
+  uint64_t binding_uav_atomic_mask = 0;
+  uint64_t binding_uav_store_mask = 0;
   uint64_t binding_srv_hi_mask = 0;
   uint64_t binding_srv_lo_mask = 0;
 
@@ -1321,7 +1324,14 @@ AIRCONV_API int SM50Initialize(
       .Flags = flags,
       .StructurePtrOffset = uav.arg_index,
     });
-    binding_uav_mask |= (1ULL << range_id);
+    const auto bit = 1ULL << range_id;
+    binding_uav_mask |= bit;
+    if (uav.loaded && !uav.rasterizer_order)
+      binding_uav_load_mask |= bit;
+    if (uav.atomic && !uav.rasterizer_order)
+      binding_uav_atomic_mask |= bit;
+    if (uav.stored || (uav.atomic && uav.rasterizer_order))
+      binding_uav_store_mask |= bit;
   }
 
   if (sm50_shader->shader_type == microsoft::D3D11_SB_HULL_SHADER &&
@@ -1348,6 +1358,9 @@ AIRCONV_API int SM50Initialize(
     pRefl->SRVSlotMaskHi = binding_srv_hi_mask;
     pRefl->SRVSlotMaskLo = binding_srv_lo_mask;
     pRefl->UAVSlotMask = binding_uav_mask;
+    pRefl->UAVLoadMask = binding_uav_load_mask;
+    pRefl->UAVAtomicMask = binding_uav_atomic_mask;
+    pRefl->UAVStoreMask = binding_uav_store_mask;
     pRefl->NumConstantBuffers = sm50_shader->args_reflection_cbuffer.size();
     pRefl->NumArguments = sm50_shader->args_reflection.size();
     if (sm50_shader->shader_type == microsoft::D3D11_SB_COMPUTE_SHADER) {

@@ -28,6 +28,7 @@
 #include "d3d11_interfaces.hpp"
 #include "d3d11_private.h"
 #include "d3d11_context_state.hpp"
+#include <unordered_map>
 #include "d3d11_device.hpp"
 #include "d3d11_pipeline.hpp"
 #include "d3d11_query.hpp"
@@ -2025,7 +2026,7 @@ public:
     uint32_t ControlPointCount;
     if(!to_metal_primitive_type(state_.InputAssembler.Topology, Primitive, ControlPointCount))
       return;
-    DrawCallStatus status = PreDraw<true>();
+    DrawCallStatus status = PreDraw<true>(pBufferForArgs);
     if (status == DrawCallStatus::Invalid)
       return;
     if (status == DrawCallStatus::Geometry) {
@@ -2069,7 +2070,7 @@ public:
     uint32_t ControlPointCount;
     if(!to_metal_primitive_type(state_.InputAssembler.Topology, Primitive, ControlPointCount))
       return;
-    DrawCallStatus status = PreDraw<false>();
+    DrawCallStatus status = PreDraw<false>(pBufferForArgs);
     if (status == DrawCallStatus::Invalid)
       return;
     if (status == DrawCallStatus::Geometry) {
@@ -5262,6 +5263,7 @@ public:
 
       pass_rectangles_ = 0;
       pass_uavs_ = false;
+      pass_fragment_writes_.clear();
       pass_uav_only_ = uav_only;
       pass_sample_count_ = sample_count;
 
@@ -5725,14 +5727,72 @@ public:
            (pass_uavs_ || state_.OutputMerger.UAVs.any_bound() ? count + 1 : 0);
   }
 
+  /* Whether the draw reads what a pixel shader of the pass wrote through a UAV, or its pixel shader uses in an atomic
+     what one stored. The tile dispatch between such draws (ArgumentEncodingContext::resolveRenderPassBarrier) orders
+     accesses within a tile only, and there not those through a texture or a typed view, and nothing in a pass orders a
+     vertex stage behind a pixel shader. So the draw starts the next pass. Atomics need no order among themselves. */
+  template <bool IndexedDraw>
+  bool
+  ReadsFragmentWrites(ID3D11Buffer *pArgs) {
+    if (pass_fragment_writes_.empty())
+      return false;
+    constexpr auto any = ResourceAccess::Store | ResourceAccess::Atomic;
+    auto wrote = [&](D3D11ResourceCommon *resource, int how) {
+      auto found = pass_fragment_writes_.find(resource);
+      return found != pass_fragment_writes_.end() && (found->second & how);
+    };
+    for (auto stage : {PipelineStage::Pixel, PipelineStage::Vertex, PipelineStage::Hull, PipelineStage::Domain,
+                       PipelineStage::Geometry}) {
+      auto &bindings = state_.ShaderStages[stage];
+      if (!bindings.Shader)
+        continue;
+      const auto &reflection = bindings.Shader->GetManagedShader()->reflection();
+      for (const auto &[slot, entry] : bindings.SRVs)
+        if (((slot < 64 ? reflection.SRVSlotMaskLo : reflection.SRVSlotMaskHi) >> (slot % 64)) & 1 &&
+            wrote(entry.SRV->resource_.ptr(), any))
+          return true;
+      const bool pixel = stage == PipelineStage::Pixel;
+      const auto ordered = pixel && uav_overlap_ ? ~(reflection.UAVStoreMask | reflection.UAVAtomicMask) : ~0ull;
+      const auto uses = (pixel ? reflection.UAVLoadMask : reflection.UAVSlotMask) & ordered;
+      const auto atomics = pixel ? reflection.UAVAtomicMask & ordered : 0;
+      if (uses | atomics)
+        for (const auto &[slot, entry] : state_.OutputMerger.UAVs)
+          if (((uses >> slot) & 1 && wrote(entry.View->resource_.ptr(), any)) ||
+              ((atomics >> slot) & 1 && wrote(entry.View->resource_.ptr(), ResourceAccess::Store)))
+            return true;
+    }
+    for (const auto &[slot, entry] : state_.InputAssembler.VertexBuffers)
+      if (wrote(entry.Buffer.ptr(), any))
+        return true;
+    if (IndexedDraw && wrote(state_.InputAssembler.IndexBuffer.ptr(), any))
+      return true;
+    return pArgs && wrote(GetResourceCommon(pArgs), any);
+  }
+
+  /* Of the pass the draw is in */
+  void
+  RecordFragmentWrites() {
+    if (!state_.OutputMerger.UAVs.any_bound() || !state_.ShaderStages[PipelineStage::Pixel].Shader)
+      return;
+    const auto &reflection = state_.ShaderStages[PipelineStage::Pixel].Shader->GetManagedShader()->reflection();
+    const auto stores = reflection.UAVStoreMask, atomics = reflection.UAVAtomicMask;
+    if (stores | atomics)
+      for (const auto &[slot, entry] : state_.OutputMerger.UAVs)
+        if (((stores | atomics) >> slot) & 1)
+          pass_fragment_writes_[entry.View->resource_.ptr()] |=
+              ((stores >> slot) & 1 ? ResourceAccess::Store : 0) | ((atomics >> slot) & 1 ? ResourceAccess::Atomic : 0);
+  }
+
   template <bool IndexedDraw>
   DrawCallStatus
-  PreDraw() {
+  PreDraw(ID3D11Buffer *pArgs = nullptr) {
     DrawCallStatus status;
     if constexpr (IndexedDraw) {
       if (!state_.InputAssembler.IndexBuffer)
         return DrawCallStatus::Invalid;
     }
+    if (ReadsFragmentWrites<IndexedDraw>(pArgs))
+      InvalidateCurrentPass(true);
     if (pass_rectangles_ + DrawRectangles() > kPassRectangles) {
       pass_full_ = true;
       InvalidateCurrentPass(true);
@@ -5743,6 +5803,7 @@ public:
     // of the pass the draw is in, which can be a new one
     pass_rectangles_ += DrawRectangles();
     pass_uavs_ |= state_.OutputMerger.UAVs.any_bound();
+    RecordFragmentWrites();
     UpdateVertexBuffer();
     UpdateSOTargets();
     if (dirty_state.any(DirtyState::DepthStencilState)) {
@@ -6035,6 +6096,10 @@ protected:
   uint32_t pass_rectangles_ = 0;
   bool pass_uavs_ = false;
   bool pass_full_ = false;
+  /* What the pixel shaders of the open render pass wrote through UAVs, and how: ResourceAccess::Store and Atomic */
+  std::unordered_map<D3D11ResourceCommon *, int> pass_fragment_writes_;
+  /* Between BeginUAVOverlap and EndUAVOverlap the application orders what draws write itself */
+  bool uav_overlap_ = false;
   /* The sample count of the last render pass, and whether it had no targets, so that the count is the rasterizer state's */
   uint32_t pass_sample_count_ = 1;
   bool pass_uav_only_ = false;
@@ -6289,6 +6354,7 @@ public:
 
   void STDMETHODCALLTYPE BeginUAVOverlap() final {
     std::lock_guard<typename ContextInternalState::device_mutex_t> lock(ctx_->mutex);
+    ctx_->uav_overlap_ = true;
     ctx_->EmitOP([](ArgumentEncodingContext &enc) {
       enc.setIntrapassBarrierControl(kIntrapassControlBitIgnoreUAVWaW);
     });
@@ -6296,6 +6362,7 @@ public:
 
   void STDMETHODCALLTYPE EndUAVOverlap() final {
     std::lock_guard<typename ContextInternalState::device_mutex_t> lock(ctx_->mutex);
+    ctx_->uav_overlap_ = false;
     ctx_->EmitOP([](ArgumentEncodingContext &enc) {
       enc.setIntrapassBarrierControl(0);
     });

@@ -84,6 +84,8 @@ GenericAccessTracker::accessExclusivePreRaster(
 ) {
   auto last_exclusive = exclusive_;
   exclusive_ = id;
+  if (last_exclusive < id)
+    exclusive_before_ = last_exclusive;
 
   if (last_exclusive == id + 1) {
     auto last = lastWriteFromPreRaster;
@@ -181,6 +183,8 @@ GenericAccessTracker::accessExclusiveFragment(
 ) {
   auto last_exclusive = exclusive_;
   exclusive_ = id;
+  if (last_exclusive < id - 1)
+    exclusive_before_ = last_exclusive;
   if (last_exclusive == id) {
     auto last = lastWriteFromPreRaster;
     lastWriteFromPreRaster = 0;

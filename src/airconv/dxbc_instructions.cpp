@@ -956,6 +956,7 @@ Instruction readInstruction(
       .src_uav = src_uav,
     };
     shader_info.uavMap[src_uav.range_id].read = true;
+    shader_info.uavMap[src_uav.range_id].loaded = true;
     return inst;
   };
   case microsoft::D3D11_SB_OPCODE_STORE_UAV_TYPED: {
@@ -974,6 +975,7 @@ Instruction readInstruction(
       ),
     };
     shader_info.uavMap[dst.range_id].written = true;
+    shader_info.uavMap[dst.range_id].stored = true;
     return inst;
   };
   case microsoft::D3D11_SB_OPCODE_LD_RAW: {
@@ -990,6 +992,7 @@ Instruction readInstruction(
         },
         [&](const SrcOperandUAV &uav) {
           shader_info.uavMap[uav.range_id].read = true;
+          shader_info.uavMap[uav.range_id].loaded = true;
         },
         [](auto) {}
       },
@@ -1016,6 +1019,7 @@ Instruction readInstruction(
       patterns{
         [&](const AtomicDstOperandUAV &uav) {
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].stored = true;
         },
         [](auto) {}
       },
@@ -1038,6 +1042,7 @@ Instruction readInstruction(
         },
         [&](const SrcOperandUAV &uav) {
           shader_info.uavMap[uav.range_id].read = true;
+          shader_info.uavMap[uav.range_id].loaded = true;
         },
         [](auto) {}
       },
@@ -1065,6 +1070,7 @@ Instruction readInstruction(
       patterns{
         [&](const AtomicDstOperandUAV &uav) {
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].stored = true;
         },
         [](auto) {}
       },
@@ -1681,6 +1687,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1701,6 +1708,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1721,6 +1729,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1741,6 +1750,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1761,6 +1771,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1781,6 +1792,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1801,6 +1813,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1821,6 +1834,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1841,6 +1855,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1877,6 +1892,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1898,6 +1914,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1918,6 +1935,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1938,6 +1956,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1958,6 +1977,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1978,6 +1998,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -1998,6 +2019,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -2018,6 +2040,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -2038,6 +2061,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },
@@ -2058,6 +2082,7 @@ Instruction readInstruction(
         [&](AtomicDstOperandUAV uav) {
           shader_info.uavMap[uav.range_id].read = true;
           shader_info.uavMap[uav.range_id].written = true;
+          shader_info.uavMap[uav.range_id].atomic = true;
         },
         [](auto) {}
       },

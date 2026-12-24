@@ -462,6 +462,8 @@ struct RenderEncoderData : EncoderData {
      for them, before endPass() simplifies them */
   FenceSet fence_wait_strong;
   FenceSet fence_wait_vertex_strong;
+  /* The passes whose fragments wrote what this one's pixel shaders load, or stored what they use in atomics */
+  FenceSet fragment_reads;
   void *allocated_argbuf_mapping;
   uint8_t dsv_planar_flags;
   uint8_t dsv_readonly_flags;
@@ -1390,6 +1392,14 @@ template <>
 inline void
 ArgumentEncodingContext::track<PipelineStage::Pixel>(GenericAccessTracker &tracker, int flags) {
   auto current_encoder = currentRenderEncoder();
+  auto writer = flags & ResourceAccess::Load     ? tracker.lastExclusiveBefore(current_encoder->encoder_id_vertex)
+                : flags & ResourceAccess::Atomic ? tracker.lastFragmentStoreBefore(current_encoder->encoder_id_vertex)
+                                                 : 0;
+  if (writer && currentEncoderId() - writer < kParityLane)
+    current_encoder->fragment_reads.set(writer);
+  // a write that is not through a UAV is an attachment's
+  if (flags & ResourceAccess::Store || (flags & (ResourceAccess::Write | ResourceAccess::UAV)) == ResourceAccess::Write)
+    tracker.storedFragment(currentEncoderId());
   EncoderBarrierState &barrier_state = current_encoder->barrier_state;
   if (flags & ResourceAccess::Write)
     tracker.accessExclusiveFragment(

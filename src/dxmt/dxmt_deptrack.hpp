@@ -3,6 +3,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstring>
+#include <utility>
 #include "util_bit.hpp"
 
 namespace dxmt {
@@ -13,6 +14,10 @@ constexpr int Write = 1 << 1;
 constexpr int ReadWrite = Read | Write;
 constexpr int UAV = 1 << 2;
 constexpr int All = ReadWrite | UAV;
+/* How a shader does: a load, a store, and an atomic, which is neither */
+constexpr int Load = 1 << 3;
+constexpr int Store = 1 << 4;
+constexpr int Atomic = 1 << 5;
 }; // namespace ResourceAccess
 
 constexpr auto kLog2Lane = 6ull;
@@ -275,6 +280,24 @@ public:
   void accessSharedFragment(EncoderId id, FenceSet &wait_fences, EncoderBarrierState &barrier_state);
   void accessExclusiveFragment(EncoderId id, FenceSet &wait_fences, EncoderBarrierState &barrier_state, bool uav);
 
+  /* The last to write before the render encoder whose vertex stages are `vertex`, which can have written since */
+  EncoderId
+  lastExclusiveBefore(EncoderId vertex) const {
+    return exclusive_ < vertex ? exclusive_ : exclusive_before_;
+  }
+
+  /* The last before it whose fragments wrote, atomics aside */
+  EncoderId
+  lastFragmentStoreBefore(EncoderId vertex) const {
+    return fragment_store_ < vertex ? fragment_store_ : fragment_store_before_;
+  }
+
+  void
+  storedFragment(EncoderId id) {
+    if (fragment_store_ != id)
+      fragment_store_before_ = std::exchange(fragment_store_, id);
+  }
+
 private:
   /**
    * Previous shared access
@@ -284,6 +307,12 @@ private:
    * Last exclusive access
    */
   EncoderId exclusive_{};
+  /**
+   * Last exclusive access of an encoder before the render encoder that has exclusive_
+   */
+  EncoderId exclusive_before_{};
+  EncoderId fragment_store_{};
+  EncoderId fragment_store_before_{};
   uint64_t isShared               : 1 = 0;
   uint64_t isSharedPreRaster      : 1 = 0;
   uint64_t lastWriteFromPreRaster : 1 = 0;

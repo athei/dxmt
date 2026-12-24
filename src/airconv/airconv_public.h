@@ -135,6 +135,12 @@ struct MTL_SHADER_REFLECTION {
   uint16_t ConstantBufferSlotMask;
   uint16_t SamplerSlotMask;
   uint64_t UAVSlotMask;
+  /* Of UAVSlotMask, those whose data the shader loads, uses in atomics, and
+     stores. A rasterizer ordered view is in UAVStoreMask only, as its raster
+     order group orders what it reads. */
+  uint64_t UAVLoadMask;
+  uint64_t UAVAtomicMask;
+  uint64_t UAVStoreMask;
   uint64_t SRVSlotMaskHi;
   uint64_t SRVSlotMaskLo;
   uint32_t NumOutputElement;

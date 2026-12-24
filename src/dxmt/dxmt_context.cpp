@@ -873,7 +873,8 @@ ArgumentEncodingContext::encodeShaderResources(
 
       if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_BUFFER) {
         if (srv.buffer.ptr()) {
-          auto [srv_alloc, offset] = access<stage>(srv.buffer, srv.slice.byteOffset, srv.slice.byteLength, ResourceAccess::Read);
+          auto [srv_alloc, offset] = access<stage>(srv.buffer, srv.slice.byteOffset, srv.slice.byteLength,
+                                                  ResourceAccess::Read | ResourceAccess::Load);
           encoded_buffer[arg.StructurePtrOffset] = srv_alloc->gpuAddress() + offset + srv.slice.byteOffset;
           encoded_buffer[arg.StructurePtrOffset + 1] = srv.slice.byteLength;
           makeResident<stage, kind>(srv.buffer.ptr());
@@ -884,7 +885,7 @@ ArgumentEncodingContext::encodeShaderResources(
       } else if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE) {
         if (srv.buffer.ptr()) {
           assert(arg.Flags & MTL_SM50_SHADER_ARGUMENT_TBUFFER_OFFSET);
-          auto [view, offset] = access<stage>(srv.buffer, srv.viewId, ResourceAccess::Read);
+          auto [view, offset] = access<stage>(srv.buffer, srv.viewId, ResourceAccess::Read | ResourceAccess::Load);
           encoded_buffer[arg.StructurePtrOffset] = view.gpu_resource_id;
           encoded_buffer[arg.StructurePtrOffset + 1] =
               ((uint64_t)srv.slice.elementCount << 32) | (uint64_t)(srv.slice.firstElement + offset);
@@ -893,7 +894,7 @@ ArgumentEncodingContext::encodeShaderResources(
           assert(arg.Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE_MINLOD_CLAMP);
           auto viewIdChecked = srv.texture->checkViewUseArray(srv.viewId, arg.Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE_ARRAY);
           encoded_buffer[arg.StructurePtrOffset] =
-              access<stage>(srv.texture, viewIdChecked, ResourceAccess::Read).gpuResourceID;
+              access<stage>(srv.texture, viewIdChecked, ResourceAccess::Read | ResourceAccess::Load).gpuResourceID;
           encoded_buffer[arg.StructurePtrOffset + 1] = TextureMetadata(srv.texture->arrayLength(viewIdChecked), 0);
           makeResident<stage, kind>(srv.texture.ptr(), viewIdChecked);
         } else {
@@ -909,7 +910,11 @@ ArgumentEncodingContext::encodeShaderResources(
     case SM50BindingType::UAV: {
       auto &uav = UAVBindingSet[arg.SM50BindingSlot];
       bool read = (arg.Flags >> 10) & 1, write = (arg.Flags >> 10) & 2;
-      int access_flags =  ((arg.Flags >> 10) & 3) | ResourceAccess::UAV;
+      const auto slot_bit = 1ull << arg.SM50BindingSlot;
+      int access_flags = ((arg.Flags >> 10) & 3) | ResourceAccess::UAV |
+                         (reflection->UAVLoadMask & slot_bit ? ResourceAccess::Load : 0) |
+                         (reflection->UAVStoreMask & slot_bit ? ResourceAccess::Store : 0) |
+                         (reflection->UAVAtomicMask & slot_bit ? ResourceAccess::Atomic : 0);
 
       if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_BUFFER) {
         if (uav.buffer.ptr()) {
@@ -1945,6 +1950,10 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
     auto r1 = reinterpret_cast<RenderEncoderData *>(latter);
     auto r0 = reinterpret_cast<RenderEncoderData *>(former);
 
+    // only the end of a pass orders its fragments before those of another tile (ReadsFragmentWrites in D3D11)
+    if (r1->fragment_reads.intersectedWith(r0->fence_update))
+      return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
+
     // some passes take one entry more than their counts say, so each merged one keeps a draw's room free
     const uint32_t rectangles = r0->rectangles + r1->rectangles + r0->viewport_count + 1;
     if (isEncoderSignatureMatched(r0, r1) && !r1->keep_apart && rectangles <= kPassRectangles &&
@@ -2010,6 +2019,7 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
       r1->ts_arg_marshal_tasks = std::move(r0->ts_arg_marshal_tasks);
       r1->use_visibility_result = r0->use_visibility_result || r1->use_visibility_result;
 
+      r1->fragment_reads.merge(r0->fragment_reads);
       r1->fence_update.merge(r0->fence_update);
       r1->fence_wait.merge(r0->fence_wait);
       r1->fence_wait.subtract(r0->fence_update);
