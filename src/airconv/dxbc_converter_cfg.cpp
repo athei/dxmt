@@ -323,6 +323,10 @@ find_atomic_stores(
  * there is one fence where the outermost loop ends, and those in the loop go without: Metal ends the vertex, object
  * and mesh functions these shaders become after some 20 ms, and a fence in each turn makes a loop of stores take about
  * three times as long.
+ *
+ * In a compute or pixel shader that also reads the texture, and has it as globallycoherent, each store has a fence that
+ * stays. Another thread can read the texel once it knows of the store, as from a counter in a buffer, and Metal does
+ * not show it the store without a fence. The last group of FidelityFX SPD reads what the others stored this way.
  */
 static void
 find_store_fences(
@@ -331,9 +335,15 @@ find_store_fences(
 ) {
   for (auto &[range_id, blocks] : textures) {
     auto &uav = shader_info.uavMap[range_id];
+    const bool shown = fence_each_turn && uav.global_coherent &&
+                       std::any_of(blocks.begin(), blocks.end(), [](auto &block) { return block.second.reads; });
     for (auto &[bb, here] : blocks) {
       if (here.stores.empty() || bb->atomic_stores.contains(range_id))
         continue;
+      if (shown) {
+        bb->shown_stores.insert(range_id);
+        continue;
+      }
       std::vector<const BasicBlock *> later;
       for (auto &[other, there] : blocks)
         if ((!there.stores.empty() || !there.atomics.empty()) && reaches(bb, other))

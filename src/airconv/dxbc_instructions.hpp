@@ -850,6 +850,8 @@ public:
   std::string debug_name;
   /* Set by find_store_fences: the textures whose stores in the block get a fence, and those fenced at its start. */
   std::set<uint32_t> store_fences;
+  /* Set by find_store_fences: the textures whose stores in the block have a fence that always stays. */
+  std::set<uint32_t> shown_stores;
   std::vector<AtomicDstOperandUAV> fences;
   /* Set by find_atomic_stores: the textures whose stores in the block are atomic, those whose stores or reads in it
      need a fence before them because of an earlier atomic, and those whose reads need one after them because of a

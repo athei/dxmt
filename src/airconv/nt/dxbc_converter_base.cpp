@@ -1560,7 +1560,9 @@ Converter::operator()(const InstStoreUAVTyped &store) {
   if (Block->stores_after_atomic.contains(store.dst.range_id))
     MarkStoreFence(air.CreateAtomicFence(MemFlags::Device, ThreadScope::Device), StoreFence::AfterAtomic);
   air.CreateWrite(Tex->Texture, Tex->Handle, Address, ArrayIndex, nullptr, ir.getInt32(0), Value, Tex->GlobalCoherent);
-  if (Block->store_fences.contains(store.dst.range_id))
+  if (Block->shown_stores.contains(store.dst.range_id))
+    air.CreateTextureFence(Tex->Texture, Tex->Handle);
+  else if (Block->store_fences.contains(store.dst.range_id))
     MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), StoreFence::BeforeWrite);
 }
 
