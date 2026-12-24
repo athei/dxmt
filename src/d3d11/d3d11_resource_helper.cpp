@@ -4,7 +4,9 @@
 #include "d3d11_resource.hpp"
 #include "d3d11_1.h"
 #include "util_math.hpp"
+#include "thread.hpp"
 #include <bit>
+#include <set>
 
 namespace dxmt {
 
@@ -529,6 +531,33 @@ CreateMTLTextureDescriptorInternal(
   return S_OK;
 };
 
+/* A program can go on without a refused texture and draw wrong, so the log has
+   its whole description. It may ask for the texture in every frame: each
+   description is logged once, and at most 64 for each dimension */
+template <typename DESC>
+static void
+LogRefusedTexture(UINT dimensions, const DESC &desc) {
+  UINT height = 1, depth = 1, array = 1, samples = 1;
+  if constexpr (requires { desc.Height; })
+    height = desc.Height;
+  if constexpr (requires { desc.Depth; })
+    depth = desc.Depth;
+  if constexpr (requires { desc.ArraySize; })
+    array = desc.ArraySize;
+  if constexpr (requires { desc.SampleDesc; })
+    samples = desc.SampleDesc.Count;
+  auto line = str::format(
+      "Refused a ", dimensions, "D texture of format ", desc.Format, ", ", desc.Width, "x", height, "x", depth,
+      ", array ", array, ", mips ", desc.MipLevels, ", samples ", samples, ", usage ", desc.Usage, ", bind ",
+      desc.BindFlags, ", cpu ", desc.CPUAccessFlags, ", misc ", desc.MiscFlags
+  );
+  static dxmt::mutex mutex;
+  static std::set<std::string> logged;
+  std::lock_guard<dxmt::mutex> lock(mutex);
+  if (logged.size() < 64 && logged.insert(line).second)
+    WARN(line);
+}
+
 template <>
 HRESULT CreateMTLTextureDescriptor(MTLD3D11Device *pDevice,
                                    const D3D11_TEXTURE1D_DESC *pDesc,
@@ -542,6 +571,8 @@ HRESULT CreateMTLTextureDescriptor(MTLD3D11Device *pDevice,
   if (SUCCEEDED(hr)) {
     *pOutDesc = *pDesc;
     pOutDesc->MipLevels = (*pMtlDescOut).mipmap_level_count;
+  } else {
+    LogRefusedTexture(1, *pDesc);
   }
   return hr;
 }
@@ -559,6 +590,8 @@ HRESULT CreateMTLTextureDescriptor(MTLD3D11Device *pDevice,
   if (SUCCEEDED(hr)) {
     *pOutDesc = *pDesc;
     pOutDesc->MipLevels = (*pMtlDescOut).mipmap_level_count;
+  } else {
+    LogRefusedTexture(2, *pDesc);
   }
   return hr;
 }
@@ -576,6 +609,8 @@ HRESULT CreateMTLTextureDescriptor(MTLD3D11Device *pDevice,
   if (SUCCEEDED(hr)) {
     *pOutDesc = *pDesc;
     pOutDesc->MipLevels = (*pMtlDescOut).mipmap_level_count;
+  } else {
+    LogRefusedTexture(3, *pDesc);
   }
   return hr;
 }
