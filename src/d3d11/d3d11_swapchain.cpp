@@ -490,6 +490,12 @@ public:
     return S_OK;
   }
 
+  // A swap chain that could not enter fullscreen mode at its creation is a
+  // windowed one, which the call reports with DXGI_STATUS_OCCLUDED
+  HRESULT CreationStatus(const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc) {
+    return pFullscreenDesc && !pFullscreenDesc->Windowed && IsWindowed() ? DXGI_STATUS_OCCLUDED : S_OK;
+  }
+
   bool IsWindowed() {
     std::lock_guard<dxmt::mutex> lock(mutex_);
     return fullscreen_desc_.Windowed;
@@ -1455,18 +1461,20 @@ CreateSwapChain(
   }
   if (env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
     if (pDevice->GetMTLDevice().supportsFXSpatialScaler()) {
-      *ppSwapChain = new MTLD3D11SwapChain<true>(
+      auto swapchain = new MTLD3D11SwapChain<true>(
           pFactory, pDevice, layer_factory.ptr(), hWnd, native_view, layer, pDesc, pFullscreenDesc
       );
-      return S_OK;
+      *ppSwapChain = swapchain;
+      return swapchain->CreationStatus(pFullscreenDesc);
     } else {
       WARN("MetalFX spatial scaler is not supported on this device");
     }
   }
-  *ppSwapChain = new MTLD3D11SwapChain<false>(
+  auto swapchain = new MTLD3D11SwapChain<false>(
       pFactory, pDevice, layer_factory.ptr(), hWnd, native_view, layer, pDesc, pFullscreenDesc
   );
-  return S_OK;
+  *ppSwapChain = swapchain;
+  return swapchain->CreationStatus(pFullscreenDesc);
 };
 
 } // namespace dxmt
