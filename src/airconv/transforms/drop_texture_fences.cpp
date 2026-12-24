@@ -589,8 +589,7 @@ DropTextureFencesPass::run(Function &F, FunctionAnalysisManager &AM) {
   return Preserved;
 }
 
-/* The fragment function's sample index, or null. */
-static Argument *
+Argument *
 SampleIndex(const Function &F) {
   auto *Entries = F.getParent()->getNamedMetadata("air.fragment");
   if (!Entries)
@@ -624,11 +623,7 @@ ReadPerSample(CallInst *Read, Value *Sample) {
                            ));
 }
 
-/**
- * Whether what the read returns can decide a branch in the loop, so the loop can wait for it. It can also get there
- * through memory of the thread, which is not followed.
- */
-static bool
+bool
 DecidesBranch(Instruction *Read, const Loop &L) {
   constexpr unsigned Device = 1;
   SmallPtrSet<Instruction *, 16> Seen{Read};
@@ -671,14 +666,19 @@ InBounds(Value *Pointer) {
   return Check && isa<ConstantPointerNull>(Check->getTrueValue()) ? Check->getFalseValue() : Pointer;
 }
 
-/* Whether the two can be in one buffer: not if they are from different descriptors. */
-static bool
-MayShareBuffer(Value *A, Value *B, const DataLayout &DL) {
+bool
+MayShareMemory(Value *A, Value *B, const DataLayout &DL) {
   SmallVector<const Value *, 4> BasesA, BasesB;
   getUnderlyingObjects(InBounds(A), BasesA, nullptr, 0);
   getUnderlyingObjects(InBounds(B), BasesB, nullptr, 0);
   return any_of(BasesA, [&](auto *BaseA) {
-    return any_of(BasesB, [&](auto *BaseB) { return !Slot(BaseA, DL).Different(Slot(BaseB, DL)); });
+    return any_of(BasesB, [&](auto *BaseB) {
+      if (BaseA->getType()->getPointerAddressSpace() != BaseB->getType()->getPointerAddressSpace())
+        return false;
+      if (isa<GlobalVariable>(BaseA) && isa<GlobalVariable>(BaseB))
+        return BaseA == BaseB;
+      return !Slot(BaseA, DL).Different(Slot(BaseB, DL));
+    });
   });
 }
 
@@ -703,7 +703,7 @@ LoadAtomicallyInLoops(
     for (auto *L = LI.getLoopFor(Load->getParent()); L && !Waits; L = L->getParentLoop())
       Waits = !Steps(SE, Load->getPointerOperand(), L) && DecidesBranch(Load, *L) &&
               any_of(Atomics, [&](CallInst *Atomic) {
-                return L->contains(Atomic) && MayShareBuffer(Load->getPointerOperand(), Atomic->getArgOperand(0), DL);
+                return L->contains(Atomic) && MayShareMemory(Load->getPointerOperand(), Atomic->getArgOperand(0), DL);
               });
     if (!Waits)
       continue;

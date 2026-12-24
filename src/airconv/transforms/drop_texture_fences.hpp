@@ -1,7 +1,24 @@
 #pragma once
 #include "llvm/IR/PassManager.h"
 
+namespace llvm {
+class DataLayout;
+class Loop;
+}
+
 namespace llvm::air {
+
+/**
+ * Whether what the read returns can decide a branch in the loop, so the loop can wait for it. It can also get there
+ * through memory of the thread, which is not followed.
+ */
+bool DecidesBranch(Instruction *Read, const Loop &L);
+
+/* Whether the two addresses or texture handles can be of one resource: not if they are from different descriptors. */
+bool MayShareMemory(Value *A, Value *B, const DataLayout &DL);
+
+/* The fragment function's sample index, or null. */
+Argument *SampleIndex(const Function &F);
 
 /* The other accesses of a thread to the texture for which a store or a read has a fence. */
 enum class StoreFence {

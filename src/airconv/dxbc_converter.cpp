@@ -23,6 +23,7 @@
 #include "metallib_writer.hpp"
 #include "nt/air_builder.hpp"
 #include "shader_common.hpp"
+#include "transforms/skip_writes.hpp"
 
 #include "airconv_context.hpp"
 
@@ -397,6 +398,19 @@ llvm::Error convert_dxbc_pixel_shader(
     });
   }
 
+  std::optional<std::pair<uint32_t, uint32_t>> first_sample;
+  if (pso_data && pso_data->multisampled && !func_signature.RunsPerSample() &&
+      llvm::any_of(shader_info->uavMap, [](auto &uav) { return uav.second.written || uav.second.with_counter; })) {
+    // The first of the samples that pass, unless the shader reads SV_Coverage or has a centroid, for both of which
+    // the samples that fail count as well (D3D11.3 16.3.2, 3.5.5)
+    if (pShaderInternal->ps_early_fragment_tests && !func_signature.DependsOnCoverage() &&
+        !shader_info->evaluates_centroid)
+      func_signature.UsePostDepthCoverage();
+    first_sample.emplace(
+      func_signature.DefineInput(air::InputSampleIndex{}), func_signature.DefineInput(air::InputInputCoverage{})
+    );
+  }
+
   auto binding_map = rootsig ? setup_binding_rootsig(
                                    shader_info, func_signature, module, D3D10_SB_PIXEL_SHADER, rootsig->bytecode,
                                    rootsig->bytecode_length
@@ -405,6 +419,8 @@ llvm::Error convert_dxbc_pixel_shader(
 
   auto [function, function_metadata] =
     func_signature.CreateFunction(name, context, module, 0, false);
+  if (first_sample)
+    llvm::air::MarkFirstSample(*function, first_sample->first, first_sample->second);
 
   auto entry_bb = llvm::BasicBlock::Create(context, "entry", function);
   auto epilogue_bb = llvm::BasicBlock::Create(context, "epilogue", function);

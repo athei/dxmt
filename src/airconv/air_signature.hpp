@@ -640,6 +640,13 @@ public:
   uint32_t DefineMeshVertexOutput(const MeshVertexOutput &output);
   uint32_t DefineMeshPrimitiveOutput(const MeshPrimitiveOutput &output);
   void UseEarlyFragmentTests() { early_fragment_tests = true; }
+  /* InputInputCoverage has only the samples that pass the depth and stencil tests, which have to be early. A function
+     cannot have both masks */
+  void UsePostDepthCoverage() { post_depth_coverage = true; }
+  /* Whether the fragment function's inputs make it run once per covered sample */
+  bool RunsPerSample() const;
+  /* Whether InputInputCoverage or a centroid is defined, for which Metal takes the same coverage */
+  bool DependsOnCoverage() const;
   void UseMaxWorkgroupSize(uint32_t size) { max_work_group_size = size; }
   void UseMaxMeshWorkgroupSize(uint32_t size) { max_mesh_work_group_size = size; }
 
@@ -654,6 +661,7 @@ private:
   std::vector<MeshVertexOutput> mesh_vertex_outputs;
   std::vector<MeshPrimitiveOutput> mesh_primitive_outputs;
   bool early_fragment_tests = false;
+  bool post_depth_coverage = false;
   uint32_t max_work_group_size = 0;
   uint32_t max_mesh_work_group_size = 0;
 };

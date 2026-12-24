@@ -486,6 +486,33 @@ uint32_t FunctionSignatureBuilder::DefineInput(const FunctionInput &input) {
   return index;
 };
 
+bool FunctionSignatureBuilder::RunsPerSample() const {
+  auto per_sample = [](Interpolation interpolation) {
+    return interpolation == Interpolation::sample_perspective || interpolation == Interpolation::sample_no_perspective;
+  };
+  return any_of(inputs, [&](const FunctionInput &input) {
+    if (auto stage_in = std::get_if<InputFragmentStageIn>(&input))
+      return per_sample(stage_in->interpolation);
+    if (auto position = std::get_if<InputPosition>(&input))
+      return per_sample(position->interpolation);
+    return std::holds_alternative<InputSampleIndex>(input);
+  });
+}
+
+bool FunctionSignatureBuilder::DependsOnCoverage() const {
+  auto centroid = [](Interpolation interpolation) {
+    return interpolation == Interpolation::centroid_perspective ||
+           interpolation == Interpolation::centroid_no_perspective;
+  };
+  return any_of(inputs, [&](const FunctionInput &input) {
+    if (auto stage_in = std::get_if<InputFragmentStageIn>(&input))
+      return centroid(stage_in->interpolation);
+    if (auto position = std::get_if<InputPosition>(&input))
+      return centroid(position->interpolation);
+    return std::holds_alternative<InputInputCoverage>(input);
+  });
+}
+
 uint32_t FunctionSignatureBuilder::DefineOutput(const FunctionOutput &output) {
   uint32_t index = outputs.size();
   for (uint32_t i = 0; i < index; i++) {
@@ -788,8 +815,10 @@ auto FunctionSignatureBuilder::CreateFunction(
           return msl_uint.get_llvm_type(context);
         },
         [&](const InputInputCoverage &) {
-          metadata_field.string("air.sample_mask_in")
-            ->string("air.arg_type_name")
+          metadata_field.string("air.sample_mask_in");
+          if (post_depth_coverage)
+            metadata_field.string("air.post_depth_coverage");
+          metadata_field.string("air.arg_type_name")
             ->string("uint") // HARDCODED
             ->string("air.arg_name")
             ->string("mtl_sample_mask");

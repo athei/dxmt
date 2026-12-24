@@ -51,7 +51,8 @@ public:
       PixelShader = pDesc->PixelShader->get_shader(ShaderVariantPixel{
           pDesc->SampleMask, pDesc->BlendState->IsDualSourceBlending(),
           depth_stencil_format == WMTPixelFormatInvalid,
-          unorm_output_reg_mask, pDesc->ShaderDepthBias});
+          unorm_output_reg_mask, pDesc->ShaderDepthBias,
+          pDesc->SampleCount > 1 && pDesc->PixelShader->reflection().UAVSlotMask});
       ps_valid_render_targets = pDesc->PixelShader->reflection().PSValidRenderTargets;
     } else {
       PixelShader = nullptr;

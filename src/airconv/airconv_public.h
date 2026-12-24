@@ -331,6 +331,9 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_DATA {
   /** enum SM50_SHADER_DEPTH_BIAS: write the depth with the bias at
       SM50_BINDING_INDEX_DEPTH_BIAS added */
   uint8_t depth_bias;
+  /** the pipeline has more than one sample: a shader that runs per pixel writes
+      its UAVs once for the pixel, not once for each covered sample */
+  bool multisampled;
   uint32_t unorm_output_reg_mask;
   /** MTLPixelFormat */
   uint32_t pixel_formats[8];

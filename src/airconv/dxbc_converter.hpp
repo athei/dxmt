@@ -112,6 +112,7 @@ public:
   bool output_control_point_read = false;
   bool use_msad = false;
   bool use_samplepos = false;
+  bool evaluates_centroid = false;
   std::vector<PhaseInfo> phases;
   uint32_t pull_mode_reg_mask = 0;
 };

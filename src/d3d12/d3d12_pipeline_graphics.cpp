@@ -578,6 +578,7 @@ public:
       data_ps.dual_source_blending = dual_source_blending;
       data_ps.disable_depth_output = false;
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
+      data_ps.multisampled = false;
       data_ps.unorm_output_reg_mask = 0;
       data_ps.sample_mask = pDesc->SampleMask;
       data_ps.type = SM50_SHADER_PSO_PIXEL_SHADER;
@@ -875,6 +876,7 @@ public:
       data_ps.dual_source_blending = dual_source_blending;
       data_ps.disable_depth_output = false;
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
+      data_ps.multisampled = false;
       data_ps.unorm_output_reg_mask = 0;
       data_ps.sample_mask = pDesc->SampleMask;
       data_ps.type = SM50_SHADER_PSO_PIXEL_SHADER;
@@ -1109,6 +1111,7 @@ public:
       data_ps.dual_source_blending = dual_source_blending;
       data_ps.disable_depth_output = false;
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
+      data_ps.multisampled = false;
       data_ps.unorm_output_reg_mask = 0;
       data_ps.sample_mask = pDesc->SampleMask;
       data_ps.type = SM50_SHADER_PSO_PIXEL_SHADER;
