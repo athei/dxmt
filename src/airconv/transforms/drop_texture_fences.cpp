@@ -732,7 +732,8 @@ KeepReadsInLoopsPass::run(Function &F, FunctionAnalysisManager &AM) {
     auto *Call = dyn_cast<CallInst>(&I);
     if (!Call)
       continue;
-    if (Callee(*Call).startswith("air.atomic.global."))
+    if (Callee(*Call).startswith("air.atomic.global.") && !Callee(*Call).startswith("air.atomic.global.load") &&
+        !Callee(*Call).startswith("air.atomic.global.store"))
       Atomics.push_back(Call);
     if (IsWrite(*Call) || IsMemoryFence(*Call))
       Writes.push_back(Call);

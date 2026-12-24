@@ -1656,6 +1656,17 @@ AIRBuilder::CreateConvertToUnsigned(Value *Val) {
 
 CallInst *
 AIRBuilder::CreateDeviceCoherentLoad(Type *Ty, Value *Ptr) {
+  /* atomic_load_explicit. A coherent load can return the word as it was before another threadgroup's store for the rest
+   * of a dispatch. */
+  if (Ty->isIntegerTy(32))
+    return builder.CreateCall(
+        getModule()->getOrInsertFunction(
+            "air.atomic.global.load.i32",
+            FunctionType::get(Ty, {Ptr->getType(), getIntTy(), getIntTy(), getBoolTy()}, false)
+        ),
+        {Ptr, getInt(0), getInt(uint32_t(ThreadScope::Device)), getBool(true)}
+    );
+
   auto &Context = getContext();
   auto Attrs = AttributeList::get(
       Context, {{1U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},
@@ -1681,6 +1692,18 @@ AIRBuilder::CreateDeviceCoherentLoad(Type *Ty, Value *Ptr) {
 
 CallInst *
 AIRBuilder::CreateDeviceCoherentStore(Value *Val, Value *Ptr) {
+  /* atomic_store_explicit, for such a load to see */
+  if (Val->getType()->isIntegerTy(32))
+    return builder.CreateCall(
+        getModule()->getOrInsertFunction(
+            "air.atomic.global.store.i32",
+            FunctionType::get(
+                getVoidTy(), {Ptr->getType(), Val->getType(), getIntTy(), getIntTy(), getBoolTy()}, false
+            )
+        ),
+        {Ptr, Val, getInt(0), getInt(uint32_t(ThreadScope::Device)), getBool(true)}
+    );
+
   auto &Context = getContext();
   auto Attrs = AttributeList::get(
       Context, {{2U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},
