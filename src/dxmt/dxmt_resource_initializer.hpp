@@ -22,6 +22,8 @@
 #include "dxmt_context.hpp"
 #include "dxmt_ring_bump_allocator.hpp"
 #include "dxmt_texture.hpp"
+#include "log/log.hpp"
+#include <mutex>
 
 namespace dxmt {
 
@@ -80,6 +82,51 @@ private:
     WMTRenderPassInfo info;
     ClearRenderPassInfo *next;
   };
+
+  /* Takes the commands added since its construction off the lists again unless it is committed. */
+  class CommandTransaction {
+  public:
+    explicit CommandTransaction(ResourceInitializer &owner) :
+        owner_(owner),
+        saved_blit_tail_(owner.blit_cmd_tail),
+        saved_clear_tail_(owner.clear_render_pass_tail) {}
+
+    ~CommandTransaction() {
+      if (committed_)
+        return;
+      saved_blit_tail_->next.set(nullptr);
+      owner_.blit_cmd_tail = saved_blit_tail_;
+      saved_clear_tail_->next = nullptr;
+      owner_.clear_render_pass_tail = saved_clear_tail_;
+    }
+
+    CommandTransaction(const CommandTransaction &) = delete;
+    CommandTransaction &operator=(const CommandTransaction &) = delete;
+
+    void commit() { committed_ = true; }
+
+  private:
+    ResourceInitializer &owner_;
+    wmtcmd_base *saved_blit_tail_;
+    ClearRenderPassInfo *saved_clear_tail_;
+    bool committed_ = false;
+  };
+
+  /**
+   * Runs record, which returns false when a heap is full, once more after a flush in that case. After a flush the heaps
+   * are empty, so it fails again only if Metal has no memory for a buffer.
+   */
+  template <typename Fn>
+  uint64_t
+  retryWithFlush(Fn &&record) {
+    std::lock_guard<dxmt::mutex> lock(mutex_);
+    if (!record()) {
+      flushInternal();
+      if (!record())
+        ERR("ResourceInitializer: out of memory, a resource is not initialized");
+    }
+    return current_seq_id_;
+  }
 
   bool
   idle() {
