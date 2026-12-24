@@ -2630,13 +2630,18 @@ _MTLSharedEvent_signalValue(void *obj) {
  * A listener is shared by the PE thread that owns it (create and destroy),
  * the PE thread that runs its run loop (start), and Metal's notification
  * blocks, which run on a dispatch queue at any time, also after destroy.
- * The mutex guards run_loop, stop_requested and shared_listener; the cond
- * wakes notification blocks that wait for the run loop. The structure is
+ * The mutex guards run_loop, stop_requested, shared_listener and
+ * pending_events; the cond wakes notification blocks that wait for the run loop. The structure is
  * freed when the last reference goes: one is the owner's (dropped by
  * destroy), one the start thread's, and each pending notification holds
  * one. destroy never waits for the start thread, since that thread may
  * already be gone at process exit; the owner joins it on the PE side.
  */
+struct pending_event {
+  void *handle;
+  struct pending_event *next;
+};
+
 typedef struct {
   pthread_mutex_t mutex;
   pthread_cond_t cond;
@@ -2646,9 +2651,20 @@ typedef struct {
   bool stop_requested;
   atomic_uint refcount;
   MTLSharedEventListener *shared_listener;
+  /* The events no notification has set yet. Their handles are the listener's
+   * own, as the application may close its handle after the call. The run loop
+   * closes one after it set the event, destroy closes the rest. */
+  struct pending_event *pending_events;
 } *shared_event_listener_t;
 
 extern NTSTATUS NtSetEvent(void *handle, void *prev_state);
+extern NTSTATUS NtClose(void *handle);
+extern NTSTATUS NtDuplicateObject(
+    void *source_process, void *source, void *dest_process, void **dest, unsigned int access, unsigned int attributes,
+    unsigned int options
+);
+#define WINE_CURRENT_PROCESS ((void *)~(uintptr_t)0)
+#define WINE_DUPLICATE_SAME_ACCESS 2
 
 static void
 shared_event_listener_release(shared_event_listener_t q) {
@@ -2659,18 +2675,58 @@ shared_event_listener_release(shared_event_listener_t q) {
   }
 }
 
+/* Sets the event on a Wine thread, unless destroy came first and freed it. */
+static void
+shared_event_listener_set_event(shared_event_listener_t q, struct pending_event *event) {
+  struct pending_event **at;
+  bool found;
+
+  pthread_mutex_lock(&q->mutex);
+  for (at = &q->pending_events; *at && *at != event; at = &(*at)->next)
+    ;
+  found = *at != NULL;
+  if (found)
+    *at = event->next;
+  pthread_mutex_unlock(&q->mutex);
+  if (!found)
+    return;
+  NtSetEvent(event->handle, NULL);
+  NtClose(event->handle);
+  free(event);
+}
+
 static NTSTATUS
 _MTLSharedEvent_setWin32EventAtValue(void *obj) {
   struct unixcall_mtlsharedevent_setevent *params = obj;
   void *nt_event_handle = (void *)params->event_handle;
   shared_event_listener_t q = (shared_event_listener_t)params->shared_event_listener;
   MTLSharedEventListener *listener;
+  struct pending_event *event;
+
+  if ([(id<MTLSharedEvent>)params->shared_event signaledValue] >= params->value) {
+    NtSetEvent(nt_event_handle, NULL);
+    return STATUS_SUCCESS;
+  }
+
+  event = malloc(sizeof(*event));
+  if (!event)
+    return STATUS_SUCCESS;
+  if (NtDuplicateObject(
+          WINE_CURRENT_PROCESS, nt_event_handle, WINE_CURRENT_PROCESS, &event->handle, 0, 0, WINE_DUPLICATE_SAME_ACCESS
+      )) {
+    free(event);
+    return STATUS_SUCCESS;
+  }
 
   pthread_mutex_lock(&q->mutex);
   if (q->stop_requested) {
     pthread_mutex_unlock(&q->mutex);
+    NtClose(event->handle);
+    free(event);
     return STATUS_SUCCESS;
   }
+  event->next = q->pending_events;
+  q->pending_events = event;
   listener = [q->shared_listener retain];
   atomic_fetch_add(&q->refcount, 1);
   pthread_mutex_unlock(&q->mutex);
@@ -2688,7 +2744,7 @@ _MTLSharedEvent_setWin32EventAtValue(void *obj) {
                    pthread_cond_wait(&q->cond, &q->mutex);
                  if (q->run_loop && !q->stop_requested) {
                    CFRunLoopPerformBlock(q->run_loop, kCFRunLoopCommonModes, ^{
-                     NtSetEvent(nt_event_handle, NULL);
+                     shared_event_listener_set_event(q, event);
                    });
                    CFRunLoopWakeUp(q->run_loop);
                  }
@@ -2747,6 +2803,7 @@ _SharedEventListener_create(void *obj) {
     pthread_cond_init(&q->cond, NULL);
     q->run_loop = NULL;
     q->stop_requested = false;
+    q->pending_events = NULL;
     /* The owner's reference and the start thread's. */
     atomic_init(&q->refcount, 2);
     q->shared_listener = [[MTLSharedEventListener alloc] init];
@@ -2760,12 +2817,15 @@ _SharedEventListener_destroy(void *obj) {
   struct unixcall_generic_obj_noret *params = obj;
   shared_event_listener_t q = (shared_event_listener_t)params->handle;
   MTLSharedEventListener *listener;
+  struct pending_event *event, *next;
 
   if (!q)
     return STATUS_SUCCESS;
 
   pthread_mutex_lock(&q->mutex);
   q->stop_requested = true;
+  event = q->pending_events;
+  q->pending_events = NULL;
   if (q->run_loop) {
     CFRunLoopPerformBlock(q->run_loop, kCFRunLoopCommonModes, ^{
       CFRunLoopStop(CFRunLoopGetCurrent());
@@ -2778,6 +2838,11 @@ _SharedEventListener_destroy(void *obj) {
   pthread_cond_broadcast(&q->cond);
   pthread_mutex_unlock(&q->mutex);
 
+  for (; event; event = next) {
+    next = event->next;
+    NtClose(event->handle);
+    free(event);
+  }
   [listener release];
   shared_event_listener_release(q);
   return STATUS_SUCCESS;
