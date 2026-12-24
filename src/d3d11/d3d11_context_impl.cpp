@@ -521,6 +521,8 @@ public:
   WMTOrigin SrcOrigin;
   WMTSize SrcSize;
   WMTOrigin DstOrigin;
+  /* SrcSize in texels of the destination: a block is copied as a texel */
+  WMTSize DstSize;
 
   MTL_DXGI_FORMAT_DESC SrcFormat;
   MTL_DXGI_FORMAT_DESC DstFormat;
@@ -693,6 +695,26 @@ public:
     DstOrigin = {DstX, DstY, DstZ};
     SrcOrigin = {SrcBox.left, SrcBox.top, SrcBox.front};
     SrcSize = {SrcBox.right - SrcBox.left, SrcBox.bottom - SrcBox.top, SrcBox.back - SrcBox.front};
+    DstSize = SrcSize;
+
+    if ((DstFormat.Flag & MTL_DXGI_FORMAT_BC) != (SrcFormat.Flag & MTL_DXGI_FORMAT_BC)) {
+      if (SrcFormat.Flag & MTL_DXGI_FORMAT_BC) {
+        DstSize.width = align(SrcSize.width, 4u) >> 2;
+        DstSize.height = align(SrcSize.height, 4u) >> 2;
+        if (DstX + DstSize.width > Dst.Width || DstY + DstSize.height > Dst.Height)
+          return;
+      } else {
+        DstSize.width = SrcSize.width << 2;
+        DstSize.height = SrcSize.height << 2;
+        // a mip that ends inside a block has all of it
+        if (DstX + DstSize.width > align(Dst.Width, 4u) || DstY + DstSize.height > align(Dst.Height, 4u))
+          return;
+        DstSize.width = std::min<uint32_t>(DstSize.width, Dst.Width - DstX);
+        DstSize.height = std::min<uint32_t>(DstSize.height, Dst.Height - DstY);
+      }
+      if (DstZ + DstSize.depth > Dst.Depth)
+        return;
+    }
 
     Invalid = false;
   }
@@ -4461,7 +4483,9 @@ public:
         device->GetFeatureLevel() < D3D_FEATURE_LEVEL_10_1)
       return;
     auto dst = GetResourceCommon(cmd.pDst);
-    if ((cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) == (cmd.DstFormat.Flag & MTL_DXGI_FORMAT_BC))
+    if (GetStagingResource(cmd.pDst, cmd.DstSubresource) || GetStagingResource(cmd.pSrc, cmd.SrcSubresource))
+      CopyTextureStaging(std::move(cmd));
+    else if ((cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) == (cmd.DstFormat.Flag & MTL_DXGI_FORMAT_BC))
       CopyTextureBitcast(std::move(cmd));
     else if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC)
       CopyTextureFromCompressed(std::move(cmd));
@@ -4470,8 +4494,24 @@ public:
     WritesShared(dst);
   }
 
+  /* Where a texel or block is in a staging subresource */
+  static uint64_t
+  GetStagingOffset(const StagingResource &staging, const MTL_DXGI_FORMAT_DESC &format, const WMTOrigin &origin) {
+    uint32_t shift = format.Flag & MTL_DXGI_FORMAT_BC ? 2 : 0;
+    return uint64_t(origin.z) * staging.bytesPerImage + uint64_t(origin.y >> shift) * staging.bytesPerRow +
+           uint64_t(origin.x >> shift) * format.BytesPerTexel;
+  }
+
+  /* The bytes and the rows a region has in a buffer */
+  static std::pair<uint32_t, uint32_t>
+  GetLinearExtent(const MTL_DXGI_FORMAT_DESC &format, const WMTSize &size) {
+    if (format.Flag & MTL_DXGI_FORMAT_BC)
+      return {(align<uint32_t>(size.width, 4u) >> 2) * format.BytesPerTexel, align<uint32_t>(size.height, 4u) >> 2};
+    return {size.width * format.BytesPerTexel, size.height};
+  }
+
   void
-  CopyTextureBitcast(TextureCopyCommand &&cmd) {
+  CopyTextureStaging(TextureCopyCommand &&cmd) {
     if (auto staging_dst = GetStagingResource(cmd.pDst, cmd.DstSubresource)) {
       if (auto staging_src = GetStagingResource(cmd.pSrc, cmd.SrcSubresource)) {
         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
@@ -4481,26 +4521,36 @@ public:
                 cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
           auto [src, src_sub_offset] = enc.access(src_->buffer(), 0, src_->length, ResourceAccess::Read);
           auto [dst, dst_sub_offset] = enc.access(dst_->buffer(), 0, dst_->length, ResourceAccess::Write);
-          if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) {
-            ERR("copy between staging BC texture");
-            return;
-          }
-          for (unsigned offset_z = 0; offset_z < cmd.SrcSize.depth; offset_z++) {
-            for (unsigned offset_y = 0; offset_y < cmd.SrcSize.height; offset_y++) {
-              auto src_offset = (cmd.SrcOrigin.z + offset_z) * src_->bytesPerImage +
-                                (cmd.SrcOrigin.y + offset_y) * src_->bytesPerRow +
-                                cmd.SrcOrigin.x * cmd.SrcFormat.BytesPerTexel;
-              auto dst_offset = (cmd.DstOrigin.z + offset_z) * dst_->bytesPerImage +
-                                (cmd.DstOrigin.y + offset_y) * dst_->bytesPerRow +
-                                cmd.DstOrigin.x * cmd.DstFormat.BytesPerTexel;
-              auto &cmdcp = enc.encodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_buffer>();
-              cmdcp.type = WMTBlitCommandCopyFromBufferToBuffer;
-              cmdcp.copy_length = cmd.SrcSize.width * cmd.DstFormat.BytesPerTexel;
-              cmdcp.src = src->buffer();
-              cmdcp.src_offset = src_sub_offset + src_offset;
-              cmdcp.dst = dst->buffer();
-              cmdcp.dst_offset = dst_sub_offset + dst_offset;
+          auto src_offset = src_sub_offset + GetStagingOffset(*src_, cmd.SrcFormat, cmd.SrcOrigin);
+          auto dst_offset = dst_sub_offset + GetStagingOffset(*dst_, cmd.DstFormat, cmd.DstOrigin);
+          auto [row_bytes, rows] = GetLinearExtent(cmd.SrcFormat, cmd.SrcSize);
+          auto copy_rows = [&, row_bytes = row_bytes, rows = rows](
+                               WMT::Buffer from, uint64_t from_offset, uint64_t from_row, uint64_t from_image,
+                               WMT::Buffer to, uint64_t to_offset, uint64_t to_row, uint64_t to_image
+                           ) {
+            for (unsigned image = 0; image < cmd.SrcSize.depth; image++) {
+              for (unsigned row = 0; row < rows; row++) {
+                auto &cmdcp = enc.encodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_buffer>();
+                cmdcp.type = WMTBlitCommandCopyFromBufferToBuffer;
+                cmdcp.copy_length = row_bytes;
+                cmdcp.src = from;
+                cmdcp.src_offset = from_offset + image * from_image + row * from_row;
+                cmdcp.dst = to;
+                cmdcp.dst_offset = to_offset + image * to_image + row * to_row;
+              }
             }
+          };
+          if (src_.ptr() == dst_.ptr()) {
+            // the regions can overlap
+            uint64_t image_bytes = uint64_t(row_bytes) * rows;
+            auto [temp, temp_offset] = enc.allocateTempBuffer(image_bytes * cmd.SrcSize.depth, 256);
+            copy_rows(src->buffer(), src_offset, src_->bytesPerRow, src_->bytesPerImage,
+                      temp, temp_offset, row_bytes, image_bytes);
+            copy_rows(temp, temp_offset, row_bytes, image_bytes,
+                      dst->buffer(), dst_offset, dst_->bytesPerRow, dst_->bytesPerImage);
+          } else {
+            copy_rows(src->buffer(), src_offset, src_->bytesPerRow, src_->bytesPerImage,
+                      dst->buffer(), dst_offset, dst_->bytesPerRow, dst_->bytesPerImage);
           }
         });
         promote_flush = true;
@@ -4524,8 +4574,7 @@ public:
               cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
           auto src = enc.access(src_, cmd.Src.MipLevel, cmd.Src.ArraySlice, ResourceAccess::Read);
           auto [dst, dst_offset] = enc.access(dst_->buffer(), 0, dst_->length, ResourceAccess::Write);
-          auto offset = cmd.DstOrigin.z * dst_->bytesPerImage + cmd.DstOrigin.y * dst_->bytesPerRow +
-                        cmd.DstOrigin.x * cmd.DstFormat.BytesPerTexel;
+          auto offset = GetStagingOffset(*dst_, cmd.DstFormat, cmd.DstOrigin);
           auto &cmd_cpbuf = enc.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
           cmd_cpbuf.type = WMTBlitCommandCopyFromTextureToBuffer;
           cmd_cpbuf.src = src;
@@ -4563,27 +4612,31 @@ public:
               cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
           auto [src, src_offset] = enc.access(src_->buffer(), 0, src_->length, ResourceAccess::Read);
           auto dst = enc.access(dst_, cmd.Dst.MipLevel, cmd.Dst.ArraySlice, ResourceAccess::Write);
-          uint32_t offset;
-          if (cmd.SrcFormat.Flag & MTL_DXGI_FORMAT_BC) {
-            offset = cmd.SrcOrigin.z * src_->bytesPerImage + (cmd.SrcOrigin.y >> 2) * src_->bytesPerRow +
-                     (cmd.SrcOrigin.x >> 2) * cmd.SrcFormat.BytesPerTexel;
-          } else {
-            offset = cmd.SrcOrigin.z * src_->bytesPerImage + cmd.SrcOrigin.y * src_->bytesPerRow +
-                     cmd.SrcOrigin.x * cmd.SrcFormat.BytesPerTexel;
-          }
+          auto offset = GetStagingOffset(*src_, cmd.SrcFormat, cmd.SrcOrigin);
           auto &cmd_cptex = enc.encodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_texture>();
           cmd_cptex.type = WMTBlitCommandCopyFromBufferToTexture;
           cmd_cptex.src = src->buffer();
           cmd_cptex.src_offset = offset + src_offset;
           cmd_cptex.bytes_per_row =  src_->bytesPerRow;
           cmd_cptex.bytes_per_image = src_->bytesPerImage;
-          cmd_cptex.size = cmd.SrcSize;
+          cmd_cptex.size = cmd.DstSize;
           cmd_cptex.dst = dst;
           cmd_cptex.slice = cmd.Dst.ArraySlice;
           cmd_cptex.level = cmd.Dst.MipLevel;
           cmd_cptex.origin = cmd.DstOrigin;
         });
-      } else if (auto src = GetTexture(cmd.pSrc)) {
+      } else {
+        UNREACHABLE
+      }
+    } else {
+      UNREACHABLE
+    }
+  }
+
+  void
+  CopyTextureBitcast(TextureCopyCommand &&cmd) {
+    if (auto dst = GetTexture(cmd.pDst)) {
+      if (auto src = GetTexture(cmd.pSrc)) {
         // on-device copy
         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
         EmitOP([dst_ = std::move(dst), src_ = std::move(src), cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
@@ -4652,22 +4705,15 @@ public:
 
   void
   CopyTextureFromCompressed(TextureCopyCommand &&cmd) {
-    if (auto staging_dst = GetStagingResource(cmd.pDst, cmd.DstSubresource)) {
-      UNIMPLEMENTED("copy texture: from compressed to staging");
-    } else if (auto dst = GetTexture(cmd.pDst)) {
-      if (auto staging_src = GetStagingResource(cmd.pSrc, cmd.SrcSubresource)) {
-        // copy from staging to default
-        UNIMPLEMENTED("copy texture: from compressed staging to default");
-      } else if (auto src = GetTexture(cmd.pSrc)) {
+    if (auto dst = GetTexture(cmd.pDst)) {
+      if (auto src = GetTexture(cmd.pSrc)) {
         // on-device copy
         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
         EmitOP([dst_ = std::move(dst), src_ = std::move(src), cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
           auto src = enc.access(src_, cmd.Src.MipLevel, cmd.Src.ArraySlice, ResourceAccess::Read);
           auto dst = enc.access(dst_, cmd.Dst.MipLevel, cmd.Dst.ArraySlice, ResourceAccess::Write);
-          auto block_w = (align(cmd.SrcSize.width, 4u) >> 2);
-          auto block_h = (align(cmd.SrcSize.height, 4u) >> 2);
-          auto bytes_per_row = block_w * cmd.SrcFormat.BytesPerTexel;
-          auto bytes_per_image = bytes_per_row * block_h;
+          auto bytes_per_row = cmd.DstSize.width * cmd.SrcFormat.BytesPerTexel;
+          auto bytes_per_image = bytes_per_row * cmd.DstSize.height;
           auto [buffer, offset] = enc.allocateTempBuffer(bytes_per_image * cmd.SrcSize.depth, 256);
           auto &cmd_cpbuf = enc.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
           cmd_cpbuf.type = WMTBlitCommandCopyFromTextureToBuffer;
@@ -4687,7 +4733,7 @@ public:
           cmd_cptex.src_offset = offset;
           cmd_cptex.bytes_per_row = bytes_per_row;
           cmd_cptex.bytes_per_image = bytes_per_image;
-          cmd_cptex.size = {block_w, block_h, cmd.SrcSize.depth};
+          cmd_cptex.size = cmd.DstSize;
           cmd_cptex.dst = dst;
           cmd_cptex.slice = cmd.Dst.ArraySlice;
           cmd_cptex.level = cmd.Dst.MipLevel;
@@ -4703,13 +4749,8 @@ public:
 
   void
   CopyTextureToCompressed(TextureCopyCommand &&cmd) {
-    if (auto staging_dst = GetStagingResource(cmd.pDst, cmd.DstSubresource)) {
-      UNIMPLEMENTED("copy texture: copy to compressed staging");
-    } else if (auto dst = GetTexture(cmd.pDst)) {
-      if (auto staging_src = GetStagingResource(cmd.pSrc, cmd.SrcSubresource)) {
-        // copy from staging to default
-        UNIMPLEMENTED("copy texture: from staging to compressed default");
-      } else if (auto src = GetTexture(cmd.pSrc)) {
+    if (auto dst = GetTexture(cmd.pDst)) {
+      if (auto src = GetTexture(cmd.pSrc)) {
         // on-device copy
         SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
         EmitOP([dst_ = std::move(dst), src_ = std::move(src), cmd = std::move(cmd)](ArgumentEncodingContext &enc) {
@@ -4718,12 +4759,6 @@ public:
           auto bytes_per_row = cmd.SrcSize.width * cmd.SrcFormat.BytesPerTexel;
           auto bytes_per_image = cmd.SrcSize.height * bytes_per_row;
           auto [buffer, offset] = enc.allocateTempBuffer(bytes_per_image * cmd.SrcSize.depth, 256);
-          auto clamped_src_width = std::min(
-              cmd.SrcSize.width << 2, std::max<uint32_t>(dst.width() >> cmd.Dst.MipLevel, 1u) - cmd.DstOrigin.x
-          );
-          auto clamped_src_height = std::min(
-              cmd.SrcSize.height << 2, std::max<uint32_t>(dst.height() >> cmd.Dst.MipLevel, 1u) - cmd.DstOrigin.y
-          );
           auto &cmd_cpbuf = enc.encodeBlitCommand<wmtcmd_blit_copy_from_texture_to_buffer>();
           cmd_cpbuf.type = WMTBlitCommandCopyFromTextureToBuffer;
           cmd_cpbuf.src = src;
@@ -4742,7 +4777,7 @@ public:
           cmd_cptex.src_offset = offset;
           cmd_cptex.bytes_per_row = bytes_per_row;
           cmd_cptex.bytes_per_image = bytes_per_image;
-          cmd_cptex.size = {clamped_src_width, clamped_src_height, cmd.SrcSize.depth};
+          cmd_cptex.size = cmd.DstSize;
           cmd_cptex.dst = dst;
           cmd_cptex.slice = cmd.Dst.ArraySlice;
           cmd_cptex.level = cmd.Dst.MipLevel;
@@ -4765,24 +4800,25 @@ public:
 
     std::lock_guard<mutex_t> lock(mutex);
 
-    if (auto dst = GetTexture(cmd.pDst)) {
-      auto bytes_per_depth_slice = cmd.EffectiveRows * cmd.EffectiveBytesPerRow;
-      auto [staging_buffer, offset] = AllocateStagingBuffer(bytes_per_depth_slice * cmd.DstSize.depth, 16);
-      if (cmd.EffectiveBytesPerRow == SrcRowPitch) {
-        for (unsigned depthSlice = 0; depthSlice < cmd.DstSize.depth; depthSlice++) {
-          auto dst_offset = offset + depthSlice * bytes_per_depth_slice;
-          const char *src = ((const char *)pSrcData) + depthSlice * SrcDepthPitch;
-          staging_buffer.updateContents(dst_offset, src, bytes_per_depth_slice);
-        }
-      } else {
-        for (unsigned depthSlice = 0; depthSlice < cmd.DstSize.depth; depthSlice++) {
-          for (unsigned row = 0; row < cmd.EffectiveRows; row++) {
-            auto dst_offset = offset + row * cmd.EffectiveBytesPerRow + depthSlice * bytes_per_depth_slice;
-            const char *src = ((const char *)pSrcData) + row * SrcRowPitch + depthSlice * SrcDepthPitch;
-            staging_buffer.updateContents(dst_offset, src,  cmd.EffectiveBytesPerRow);
-          }
+    auto bytes_per_depth_slice = cmd.EffectiveRows * cmd.EffectiveBytesPerRow;
+    auto [staging_buffer, offset] = AllocateStagingBuffer(bytes_per_depth_slice * cmd.DstSize.depth, 16);
+    if (cmd.EffectiveBytesPerRow == SrcRowPitch) {
+      for (unsigned depthSlice = 0; depthSlice < cmd.DstSize.depth; depthSlice++) {
+        auto dst_offset = offset + depthSlice * bytes_per_depth_slice;
+        const char *src = ((const char *)pSrcData) + depthSlice * SrcDepthPitch;
+        staging_buffer.updateContents(dst_offset, src, bytes_per_depth_slice);
+      }
+    } else {
+      for (unsigned depthSlice = 0; depthSlice < cmd.DstSize.depth; depthSlice++) {
+        for (unsigned row = 0; row < cmd.EffectiveRows; row++) {
+          auto dst_offset = offset + row * cmd.EffectiveBytesPerRow + depthSlice * bytes_per_depth_slice;
+          const char *src = ((const char *)pSrcData) + row * SrcRowPitch + depthSlice * SrcDepthPitch;
+          staging_buffer.updateContents(dst_offset, src, cmd.EffectiveBytesPerRow);
         }
       }
+    }
+
+    if (auto dst = GetTexture(cmd.pDst)) {
       SwitchToBlitEncoder(CommandBufferState::UpdateBlitEncoderActive);
       WritesShared(GetResourceCommon(cmd.pDst));
       EmitOP([staging_buffer, offset, dst = std::move(dst), cmd = std::move(cmd),
@@ -4801,8 +4837,25 @@ public:
         cmd_cptex.origin = cmd.DstOrigin;
       });
     } else if (auto staging_dst = GetStagingResource(cmd.pDst, cmd.DstSubresource)) {
-      // staging: ...
-      UNIMPLEMENTED("update texture: staging");
+      SwitchToBlitEncoder(CommandBufferState::BlitEncoderActive);
+      UseCopyDestination(staging_dst);
+      EmitOP([staging_buffer, offset, dst_ = std::move(staging_dst), cmd = std::move(cmd),
+              bytes_per_depth_slice](ArgumentEncodingContext &enc) {
+        auto [dst, dst_sub_offset] = enc.access(dst_->buffer(), 0, dst_->length, ResourceAccess::Write);
+        auto dst_offset = dst_sub_offset + GetStagingOffset(*dst_, cmd.DstFormat, cmd.DstOrigin);
+        for (unsigned image = 0; image < cmd.DstSize.depth; image++) {
+          for (unsigned row = 0; row < cmd.EffectiveRows; row++) {
+            auto &cmdcp = enc.encodeBlitCommand<wmtcmd_blit_copy_from_buffer_to_buffer>();
+            cmdcp.type = WMTBlitCommandCopyFromBufferToBuffer;
+            cmdcp.copy_length = cmd.EffectiveBytesPerRow;
+            cmdcp.src = staging_buffer;
+            cmdcp.src_offset = offset + uint64_t(image) * bytes_per_depth_slice + uint64_t(row) * cmd.EffectiveBytesPerRow;
+            cmdcp.dst = dst->buffer();
+            cmdcp.dst_offset = dst_offset + uint64_t(image) * dst_->bytesPerImage + uint64_t(row) * dst_->bytesPerRow;
+          }
+        }
+      });
+      promote_flush = true;
     } else {
       UNREACHABLE
     }
