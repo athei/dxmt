@@ -567,7 +567,48 @@ Converter::LoadSampler(const SrcOperandSampler &SrcOp) {
 
   auto Bias = ir.CreateBitCast(ir.CreateTrunc(descriptor->Metadata, ctx.types._int), ctx.types._float);
 
-  return llvm::Optional<SamplerHandle>({descriptor->SamplerHandle, descriptor->CubeSamplerHandle, Bias});
+  return llvm::Optional<SamplerHandle>(
+      {descriptor->SamplerHandle, descriptor->CubeSamplerHandle, Bias, descriptor->Metadata}
+  );
+}
+
+llvm::Value *
+Converter::BiasLOD(llvm::Value *LOD, const SamplerHandle &Sampler) {
+  auto High = ir.CreateTrunc(ir.CreateLShr(Sampler.Metadata, 32uLL), air.getIntTy());
+  auto HasStep = ir.CreateICmpNE(ir.CreateAnd(High, SM50_SAMPLER_BIAS_HAS_STEP), air.getInt(0));
+  auto Step = ir.CreateSelect(HasStep, air.getFloat(SM50_SAMPLER_LOD_STEP), air.getFloat(0.0f));
+  return ir.CreateFAdd(LOD, ir.CreateFSub(Sampler.Bias, Step));
+}
+
+llvm::Value *
+Converter::ClampLOD(
+    llvm::Value *LOD, const SamplerHandle &Sampler, const TextureResourceHandle &Tex, llvm::Value *MipCount
+) {
+  using namespace llvm::air;
+  auto High = ir.CreateTrunc(ir.CreateLShr(Sampler.Metadata, 32uLL), air.getIntTy());
+  auto Decode = [&](llvm::Value *Field) {
+    return ir.CreateFMul(
+        air.CreateConvertToFloat(ir.CreateAnd(Field, (1u << SM50_SAMPLER_LOD_BITS) - 1), Signedness::Unsigned),
+        air.getFloat(1.0f / (1u << SM50_SAMPLER_LOD_FRACTION_BITS))
+    );
+  };
+  auto MinLOD = Decode(High), MaxLOD = Decode(ir.CreateLShr(High, SM50_SAMPLER_LOD_BITS));
+  auto LastMip = air.CreateConvertToFloat(ir.CreateSub(MipCount, air.getInt(1)), Signedness::Unsigned);
+  // MinLOD wins over a lower MaxLOD (D3D11.3 7.18.11)
+  auto Clamped = air.CreateFPBinOp(AIRBuilder::fmax, MinLOD, air.CreateFPBinOp(AIRBuilder::fmin, MaxLOD, LOD));
+  Clamped = air.CreateFPBinOp(AIRBuilder::fmin, LastMip, Clamped);
+  Clamped = air.CreateFPBinOp(AIRBuilder::fmax, DecodeTextureMinLODClamp(Tex.Metadata), Clamped);
+  // D3D11.3 22.5.6 leaves a point mip filter open. WARP and Metal's own clamped LOD give the mip that a sample reads
+  auto Mip = air.CreateFPUnOp(AIRBuilder::floor, ir.CreateFAdd(Clamped, air.getFloat(0.5f)));
+  auto IsNearest = ir.CreateICmpNE(ir.CreateAnd(High, SM50_SAMPLER_NEAREST_MIP), air.getInt(0));
+  return ir.CreateSelect(IsNearest, Mip, Clamped);
+}
+
+llvm::Value *
+Converter::BiasGradient(llvm::Value *Gradient, const SamplerHandle &Sampler) {
+  auto Scale = air.CreateFPUnOp(llvm::air::AIRBuilder::exp2, Sampler.Bias);
+  auto Components = llvm::cast<llvm::FixedVectorType>(Gradient->getType())->getNumElements();
+  return ir.CreateFMul(Gradient, ir.CreateVectorSplat(Components, Scale));
 }
 
 void
@@ -1899,7 +1940,8 @@ Converter::operator()(const InstSampleDerivative &sample) {
   }
 
   auto [Value, Residency] = air.CreateSampleGrad(
-      Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, DDX, DDY, MinLODClamp, sample.offsets
+      Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, BiasGradient(DDX, *Sampler),
+      BiasGradient(DDY, *Sampler), MinLODClamp, sample.offsets
   );
 
   StoreOperand(sample.dst, MaskSwizzle(Value, GetMask(sample.dst), Tex->Swizzle));
@@ -2094,8 +2136,6 @@ Converter::operator()(const InstCalcLOD &lod) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = DecodeTextureMinLODClamp(Tex->Metadata);
-
   llvm::Value *Coord = nullptr;
 
   switch (Tex->Logical) {
@@ -2124,9 +2164,14 @@ Converter::operator()(const InstCalcLOD &lod) {
     return;
   }
 
-  auto [Clamped, Unclamped] = air.CreateCalculateLOD(Tex->Texture, Tex->Handle, SamplerHandle, Coord);
-
-  Clamped = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, Clamped);
+  // Metal does not know the bias, which D3D applies before the clamps
+  auto Unclamped = BiasLOD(air.CreateCalculateLOD(Tex->Texture, Tex->Handle, SamplerHandle, Coord).second, *Sampler);
+  auto MipCount = air.CreateTextureQuery(Tex->Texture, Tex->Handle, Texture::num_mip_levels, ir.getInt32(0));
+  auto Clamped = ClampLOD(Unclamped, *Sampler, *Tex, MipCount);
+  // Both are 0 without a texture (D3D11.3 22.5.6)
+  auto HasTexture = ir.CreateICmpNE(MipCount, air.getInt(0));
+  Unclamped = ir.CreateSelect(HasTexture, Unclamped, air.getFloat(0.0f));
+  Clamped = ir.CreateSelect(HasTexture, Clamped, air.getFloat(0.0f));
 
   StoreOperand(
       lod.dst,

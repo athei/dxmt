@@ -1,12 +1,13 @@
 #include "dxmt_sampler.hpp"
+#include "airconv_public.h"
 #include "winemetal.h"
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace dxmt {
 
-/* The GPU keeps a LOD in steps of this size. */
-constexpr float kLODStep = 1.0f / 64;
+constexpr float kLODStep = SM50_SAMPLER_LOD_STEP;
 
 /* Of two mips equally near, Metal's nearest mip filter takes the lower one and Direct3D's the upper one (D3D11.3
    7.18.10). One step more gives that one. A bias ends magnification earlier too, so the filters have to be the same, and
@@ -25,6 +26,23 @@ RoundClampUp(float lod) {
   return std::fmod(steps * kLODStep, 1.0f) == 0.5f ? (steps + 1) * kLODStep : lod;
 }
 
+uint64_t
+Sampler::encodeMetadata(const WMTSamplerInfo &info, float lod_bias) {
+  auto encode = [](float lod) {
+    const float one = 1u << SM50_SAMPLER_LOD_FRACTION_BITS;
+    return uint32_t(std::fmin(std::fmax(lod, 0.0f) * one, float((1u << SM50_SAMPLER_LOD_BITS) - 1)));
+  };
+  uint32_t high = encode(info.lod_min_clamp) | encode(info.lod_max_clamp) << SM50_SAMPLER_LOD_BITS;
+  if (info.mip_filter == WMTSamplerMipFilterNearest)
+    high |= SM50_SAMPLER_NEAREST_MIP;
+  if (RoundsMipsUp(info)) {
+    // Metal's bias stays below 16
+    lod_bias = std::min(lod_bias + kLODStep, 15.99f);
+    high |= SM50_SAMPLER_BIAS_HAS_STEP;
+  }
+  return uint64_t(high) << 32 | std::bit_cast<uint32_t>(lod_bias);
+}
+
 void
 Sampler::incRef() {
   refcount_.fetch_add(1u, std::memory_order_acquire);
@@ -41,8 +59,6 @@ Sampler::createSampler(WMT::Device device, const WMTSamplerInfo &info, float lod
   Rc<Sampler> ret = new Sampler();
   ret->info_ = info;
   if (RoundsMipsUp(info)) {
-    // Metal's bias stays below 16
-    lod_bias = std::min(lod_bias + kLODStep, 15.99f);
     ret->info_.lod_min_clamp = RoundClampUp(info.lod_min_clamp);
     ret->info_.lod_max_clamp = RoundClampUp(info.lod_max_clamp);
   }
@@ -70,7 +86,7 @@ Sampler::createSampler(WMT::Device device, const WMTSamplerInfo &info, float lod
     return nullptr;
   }
   ret->sampler_state_cube_handle = cube_sampler_info.gpu_resource_id;
-  ret->lod_bias = lod_bias;
+  ret->metadata = encodeMetadata(info, lod_bias);
 
   return ret;
 };

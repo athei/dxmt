@@ -444,7 +444,7 @@ public:
         auto sampler = Sampler::createSampler(device_->GetMTLDevice(), info, desc.pStaticSamplers[i].MipLODBias);
         static_samplers_encoded_.push_back(sampler->sampler_state_handle);
         static_samplers_encoded_.push_back(sampler->sampler_state_cube_handle);
-        static_samplers_encoded_.push_back((uint64_t)std::bit_cast<uint32_t>(sampler->lod_bias));
+        static_samplers_encoded_.push_back(sampler->metadata);
         static_samplers_encoded_.push_back(0 /* padding */);
 
         static_samplers_.emplace_back(std::move(sampler));

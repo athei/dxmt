@@ -49,6 +49,17 @@ enum SM50_BINDING_INDEX: uint32_t {
    of the count says. A view has at most 2^27 elements. */
 #define SM50_TYPED_BUFFER_RGB32 (1u << 31)
 
+/* The metadata of a sampler is its MipLODBias as a float and, in the high half,
+   its MinLOD and MaxLOD as unsigned numbers with SM50_SAMPLER_LOD_FRACTION_BITS
+   and two flags: the bias has SM50_SAMPLER_LOD_STEP added, which is not the
+   application's, and the sampler reads the nearest mip. */
+#define SM50_SAMPLER_LOD_BITS 15
+#define SM50_SAMPLER_LOD_FRACTION_BITS 10
+#define SM50_SAMPLER_BIAS_HAS_STEP (1u << 31)
+#define SM50_SAMPLER_NEAREST_MIP (1u << 30)
+/* The GPU keeps a LOD in steps of this size. */
+#define SM50_SAMPLER_LOD_STEP (1.0f / 64)
+
 enum MTL_SM50_SHADER_ARGUMENT_FLAG : uint32_t {
   MTL_SM50_SHADER_ARGUMENT_BUFFER = 1 << 0,
   MTL_SM50_SHADER_ARGUMENT_TEXTURE = 1 << 1,

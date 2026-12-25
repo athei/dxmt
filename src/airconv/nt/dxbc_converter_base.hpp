@@ -79,6 +79,7 @@ struct SamplerHandle {
   llvm::Value *Handle;
   llvm::Value *HandleCube;
   llvm::Value *Bias;
+  llvm::Value *Metadata;
 };
 
 struct InterpolantHandle {
@@ -464,6 +465,14 @@ public:
   DecodeTextureMinLODClamp(llvm::Value *Metadata) {
     return ir.CreateBitCast(ir.CreateTrunc(Metadata, air.getIntTy()), air.getFloatTy());
   }
+
+  /* The LOD of a sample before its clamps, of the LOD without the sampler's bias */
+  llvm::Value *BiasLOD(llvm::Value *LOD, const SamplerHandle &Sampler);
+  /* The clamps of the sampler, and then those of the texture */
+  llvm::Value *
+  ClampLOD(llvm::Value *LOD, const SamplerHandle &Sampler, const TextureResourceHandle &Tex, llvm::Value *MipCount);
+  /* A LOD is the logarithm of the gradients' length */
+  llvm::Value *BiasGradient(llvm::Value *Gradient, const SamplerHandle &Sampler);
 
   llvm::Value *
   DecodeTextureArrayLength(llvm::Value *Metadata) {
