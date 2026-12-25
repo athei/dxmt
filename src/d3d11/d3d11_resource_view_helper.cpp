@@ -771,6 +771,11 @@ IsValidViewFormat(const ViewResourceInfo &Info, DXGI_FORMAT Format, bool AllowSr
     Format = Info.format;
   if (IsTypelessFormat(Format))
     return false;
+  // The Metal texture has one of the three components
+  if (Info.format == DXGI_FORMAT_R32G32B32_TYPELESS) {
+    WARN("D3D11: no views of a texture of format ", Info.format);
+    return false;
+  }
   if (Format == Info.format || IsTypelessFormat(Info.format) || IsVideoFormat(Info.format))
     return true;
   return AllowSrgbToggle && AreSrgbVariants(Format, Info.format);

@@ -340,6 +340,11 @@ CreateMTLTextureDescriptorInternal(
     return E_FAIL;
   }
 
+  // Staging textures are plain memory. A typeless one is created as on
+  // Windows, but gets no views (IsValidViewFormat)
+  if (IsBufferOnlyFormat(metal_format) && Usage != D3D11_USAGE_STAGING &&
+      !(metal_format.Flag & MTL_DXGI_FORMAT_TYPELESS))
+    return E_INVALIDARG;
   if (Dimension == D3D11_RESOURCE_DIMENSION_TEXTURE1D && (metal_format.Flag & MTL_DXGI_FORMAT_BC))
     return E_INVALIDARG;
   if (SampleCount > 1 && !SupportsMultisampling(metal_format))

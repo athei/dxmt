@@ -882,6 +882,12 @@ public:
         Format == DXGI_FORMAT_R32G32B32A32_SINT)
       outFormatSupport |= D3D11_FORMAT_SUPPORT_SO_BUFFER;
 
+    if (IsBufferOnlyFormat(metal_format)) {
+      outFormatSupport &= D3D11_FORMAT_SUPPORT_BUFFER | D3D11_FORMAT_SUPPORT_IA_VERTEX_BUFFER |
+                          D3D11_FORMAT_SUPPORT_SO_BUFFER | D3D11_FORMAT_SUPPORT_SHADER_LOAD |
+                          D3D11_FORMAT_SUPPORT_CPU_LOCKABLE;
+    }
+
     outFormatSupport = MaskFormatSupport(outFormatSupport);
 
     if (pFormatSupport) {

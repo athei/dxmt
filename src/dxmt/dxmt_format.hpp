@@ -65,11 +65,18 @@ struct MTL_DXGI_FORMAT_DESC {
   uint16_t Flag;
 };
 
+/* The R32G32B32 formats. Metal has no texture format of 96 bits: their pixel
+   format is that of one component, which buffer views read three times */
+inline bool
+IsBufferOnlyFormat(const MTL_DXGI_FORMAT_DESC &format) {
+  return format.BytesPerTexel == 12;
+}
+
 /* By the format tables of Direct3D 11 */
 inline bool
 SupportsMultisampling(const MTL_DXGI_FORMAT_DESC &format) {
   return !(format.Flag & MTL_DXGI_FORMAT_BC) && !IsSubsampledFormat(format.PixelFormat) &&
-         format.PixelFormat != WMTPixelFormatRGB9E5Float;
+         !IsBufferOnlyFormat(format) && format.PixelFormat != WMTPixelFormatRGB9E5Float;
 }
 
 int32_t MTLQueryDXGIFormat(WMT::Device device, uint32_t format, MTL_DXGI_FORMAT_DESC &description);
