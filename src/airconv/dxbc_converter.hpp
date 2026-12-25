@@ -475,6 +475,12 @@ std::unique_ptr<BindingMap> setup_binding_rootsig(
 
 void setup_metal_version(llvm::Module &module, SM50_SHADER_METAL_VERSION metal_version);
 
+/**
+ * Allocates the output registers of a stage, all zero. Direct3D leaves an output undefined that a path does not write
+ * (D3D11.3 17.15), but LLVM may then take the value that another path writes. WARP gives zero.
+ */
+void setup_output_register(io_binding_map &resource_map, air::AirType &types, uint32_t count, llvm::IRBuilder<> &builder);
+
 void setup_temp_register(
   const ShaderInfo *shader_info, io_binding_map &resource_map,
   air::AirType &types, llvm::Module &module, llvm::IRBuilder<> &builder

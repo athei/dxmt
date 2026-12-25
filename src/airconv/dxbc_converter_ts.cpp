@@ -1025,14 +1025,7 @@ convert_dxbc_tesselator_domain_shader(
       llvm::ArrayType::get(types._float4, max_input_register)->getPointerTo()
   );
 
-  resource_map.output.ptr_int4 = builder.CreateAlloca(llvm::ArrayType::get(types._int4, max_output_register));
-  resource_map.output.ptr_float4 = builder.CreateBitCast(
-      resource_map.output.ptr_int4,
-      llvm::ArrayType::get(types._float4, max_output_register)->getPointerTo(
-          cast<llvm::PointerType>(resource_map.output.ptr_int4->getType())->getPointerAddressSpace()
-      )
-  );
-  resource_map.output_element_count = max_output_register;
+  setup_output_register(resource_map, types, max_output_register, builder);
 
   /* setup patch constant register */
   for (auto x : llvm::enumerate(pHullStage->patch_constant_scalars)) {

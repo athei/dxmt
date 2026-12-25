@@ -428,11 +428,7 @@ convert_dxbc_geometry_shader(
   );
   resource_map.input_element_count = pVertexStage->max_output_register;
 
-  resource_map.output.ptr_int4 = builder.CreateAlloca(llvm::ArrayType::get(types._int4, max_output_register));
-  resource_map.output.ptr_float4 = builder.CreateBitCast(
-      resource_map.output.ptr_int4, llvm::ArrayType::get(types._float4, max_output_register)->getPointerTo()
-  );
-  resource_map.output_element_count = max_output_register;
+  setup_output_register(resource_map, types, max_output_register, builder);
 
   setup_temp_register(shader_info, resource_map, types, module, builder);
   setup_immediate_constant_buffer(shader_info, resource_map, types, module, builder);

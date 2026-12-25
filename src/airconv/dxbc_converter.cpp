@@ -146,6 +146,17 @@ void setup_tgsm(
   }
 }
 
+void
+setup_output_register(io_binding_map &resource_map, air::AirType &types, uint32_t count, llvm::IRBuilder<> &builder) {
+  auto type = llvm::ArrayType::get(types._int4, count);
+  resource_map.output.ptr_int4 = builder.CreateAlloca(type);
+  builder.CreateStore(llvm::ConstantAggregateZero::get(type), resource_map.output.ptr_int4);
+  resource_map.output.ptr_float4 = builder.CreateBitCast(
+      resource_map.output.ptr_int4, llvm::ArrayType::get(types._float4, count)->getPointerTo()
+  );
+  resource_map.output_element_count = count;
+}
+
 void setup_temp_register(
   const ShaderInfo *shader_info, io_binding_map &resource_map,
   air::AirType &types, llvm::Module &module, llvm::IRBuilder<> &builder
@@ -445,14 +456,7 @@ llvm::Error convert_dxbc_pixel_shader(
     llvm::ArrayType::get(types._float4, max_input_register)->getPointerTo()
   );
   resource_map.input_element_count = max_input_register;
-  resource_map.output.ptr_int4 =
-    builder.CreateAlloca(llvm::ArrayType::get(types._int4, max_output_register)
-    );
-  resource_map.output.ptr_float4 = builder.CreateBitCast(
-    resource_map.output.ptr_int4,
-    llvm::ArrayType::get(types._float4, max_output_register)->getPointerTo()
-  );
-  resource_map.output_element_count = max_output_register;
+  setup_output_register(resource_map, types, max_output_register, builder);
 
   setup_temp_register(shader_info, resource_map, types, module, builder);
   setup_immediate_constant_buffer(
@@ -763,14 +767,7 @@ llvm::Error convert_dxbc_vertex_shader(
     llvm::ArrayType::get(types._float4, max_input_register)->getPointerTo()
   );
   resource_map.input_element_count = max_input_register;
-  resource_map.output.ptr_int4 =
-    builder.CreateAlloca(llvm::ArrayType::get(types._int4, max_output_register)
-    );
-  resource_map.output.ptr_float4 = builder.CreateBitCast(
-    resource_map.output.ptr_int4,
-    llvm::ArrayType::get(types._float4, max_output_register)->getPointerTo()
-  );
-  resource_map.output_element_count = max_output_register;
+  setup_output_register(resource_map, types, max_output_register, builder);
 
   setup_temp_register(shader_info, resource_map, types, module, builder);
   setup_immediate_constant_buffer(
