@@ -267,13 +267,7 @@ public:
 
     preferred_max_frame_rate =
         Config::getInstance().getOption<int>("d3d11.preferredMaxFrameRate", 0);
-    wsi::WsiMode current_mode;
-    if (wsi::getCurrentDisplayMode(monitor_, &current_mode) &&
-        current_mode.refreshRate.denominator != 0 &&
-        current_mode.refreshRate.numerator != 0) {
-      init_refresh_rate_ = (double)current_mode.refreshRate.numerator /
-                           (double)current_mode.refreshRate.denominator;
-    }
+    ReadRefreshRate(monitor_);
 
     handle_alt_tab_ = Config::getInstance().getOption<bool>("dxgi.handleAltTab", false);
 
@@ -620,6 +614,7 @@ public:
 
     if (FAILED(RestoreDisplayMode(monitor)))
       WARN("DXGI: LeaveFullscreenMode: Failed to restore display mode");
+    ReadRefreshRate(monitor);
 
     // Restore internal state
     wsi::DXMTWindowState window_state;
@@ -640,6 +635,14 @@ public:
       return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
     }
     
+    // The window can be back on another display than the one it covered
+    monitor = wsi::getWindowMonitor(hWnd);
+    {
+      std::lock_guard<dxmt::mutex> lock(mutex_);
+      monitor_ = monitor;
+    }
+    ReadRefreshRate(monitor);
+
     presenter->changeGammaRamp(nullptr);
 
     return S_OK;
@@ -706,8 +709,16 @@ public:
     if (!wsi::restoreDisplayMode(hMonitor))
       return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
 
-    init_refresh_rate_ = DBL_MAX;
     return S_OK;
+  }
+
+  /* Takes the length of a sync interval from the current mode of a display. The old one stays if there is no rate. */
+  void
+  ReadRefreshRate(HMONITOR hMonitor) {
+    wsi::WsiMode mode;
+    if (wsi::getCurrentDisplayMode(hMonitor, &mode) && mode.refreshRate.denominator != 0 &&
+        mode.refreshRate.numerator != 0)
+      init_refresh_rate_ = double(mode.refreshRate.numerator) / double(mode.refreshRate.denominator);
   }
 
   HRESULT
