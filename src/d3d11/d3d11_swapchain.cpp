@@ -697,7 +697,9 @@ public:
       return DXGI_ERROR_NOT_CURRENTLY_AVAILABLE;
 
     *pDisplayMode = selected_mode;
-    init_refresh_rate_ = double(selected_mode.RefreshRate.Numerator) / double(selected_mode.RefreshRate.Denominator);
+    init_refresh_rate_ = RealRefreshRate(
+        output_desc.Monitor, double(selected_mode.RefreshRate.Numerator) / double(selected_mode.RefreshRate.Denominator)
+    );
     return S_OK;
   }
 
@@ -712,13 +714,26 @@ public:
     return S_OK;
   }
 
+  /* Wine cuts the rate of a mode off to whole Hz, 59.94 to 59. A sync interval of that length is longer than its
+     refreshes, and the frame is shown for one more. macOS has the rate that was cut off. */
+  static double
+  RealRefreshRate(HMONITOR hMonitor, double rate) {
+    WMTDisplayDescription desc = {};
+    WMTGetDisplayDescription(
+        hMonitor == wsi::getDefaultMonitor() ? WMTGetPrimaryDisplayId() : WMTGetSecondaryDisplayId(), &desc
+    );
+    return desc.refresh_rate > rate && desc.refresh_rate < rate + 1 ? desc.refresh_rate : rate;
+  }
+
   /* Takes the length of a sync interval from the current mode of a display. The old one stays if there is no rate. */
   void
   ReadRefreshRate(HMONITOR hMonitor) {
     wsi::WsiMode mode;
     if (wsi::getCurrentDisplayMode(hMonitor, &mode) && mode.refreshRate.denominator != 0 &&
         mode.refreshRate.numerator != 0)
-      init_refresh_rate_ = double(mode.refreshRate.numerator) / double(mode.refreshRate.denominator);
+      init_refresh_rate_ = RealRefreshRate(
+          hMonitor, double(mode.refreshRate.numerator) / double(mode.refreshRate.denominator)
+      );
   }
 
   HRESULT

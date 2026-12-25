@@ -2485,6 +2485,9 @@ _WMTGetDisplayDescription(void *obj) {
     CFRelease(profile);
   if (fallback)
     CFRelease(fallback);
+  CGDisplayModeRef mode = CGDisplayCopyDisplayMode(display_id);
+  desc_out->refresh_rate = mode ? CGDisplayModeGetRefreshRate(mode) : 0;
+  CGDisplayModeRelease(mode);
   return STATUS_SUCCESS;
 }
 

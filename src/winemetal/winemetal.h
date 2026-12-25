@@ -1824,7 +1824,10 @@ struct WMTDisplayDescription {
   float maximum_edr_color_component_value;
   float maximum_potential_edr_color_component_value;
   float maximum_reference_edr_color_component_value;
+  double refresh_rate; // of the current mode, 0 if macOS gives none
 };
+
+STATIC_ASSERT(sizeof(WMTDisplayDescription) == 56);
 
 WINEMETAL_API void WMTGetDisplayDescription(uint32_t display_id, struct WMTDisplayDescription *desc);
 
