@@ -316,6 +316,8 @@ public:
 
   bool IsDualSourceBlending() { return dual_source_blending_; }
 
+  bool IsAlphaToCoverage() { return desc_.AlphaToCoverageEnable; }
+
   void SetupMetalPipelineDescriptor(WMTRenderPipelineBlendInfo *info, uint32_t num_rt, uint32_t valid_rt) {
     for (unsigned rt = 0; rt < num_rt; rt++) {
       if (!(valid_rt & (1 << rt)))
@@ -583,6 +585,13 @@ public:
 
   virtual bool IsEnabled() {
     return desc_.DepthEnable || desc_.StencilEnable;
+  }
+
+  virtual bool CanFail(uint32_t planar_flags) {
+    return ((planar_flags & 1) && desc_.DepthEnable && desc_.DepthFunc != D3D11_COMPARISON_ALWAYS) ||
+           ((planar_flags & 2) && desc_.StencilEnable &&
+            (desc_.FrontFace.StencilFunc != D3D11_COMPARISON_ALWAYS ||
+             desc_.BackFace.StencilFunc != D3D11_COMPARISON_ALWAYS));
   }
 
 private:

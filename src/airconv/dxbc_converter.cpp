@@ -348,6 +348,8 @@ llvm::Error convert_dxbc_pixel_shader(
     pso_sample_mask = pso_data->sample_mask;
     pso_pixel_formats = pso_data->pixel_formats;
   }
+  const bool early_tests = pShaderInternal->ps_early_fragment_tests && !(pso_data && pso_data->no_early_tests);
+  func_signature.UseEarlyFragmentTests(early_tests);
   SM50_SHADER_METAL_VERSION metal_version = SM50_SHADER_METAL_310;
   SM50_SHADER_FLAG shader_flags = {};
   SM50_SHADER_COMMON_DATA *sm50_common = nullptr;
@@ -419,7 +421,7 @@ llvm::Error convert_dxbc_pixel_shader(
       llvm::any_of(shader_info->uavMap, [](auto &uav) { return uav.second.written || uav.second.with_counter; })) {
     // The first of the samples that pass, unless the shader reads SV_Coverage or has a centroid, for both of which
     // the samples that fail count as well (D3D11.3 16.3.2, 3.5.5)
-    if (pShaderInternal->ps_early_fragment_tests && !func_signature.DependsOnCoverage() &&
+    if (early_tests && !func_signature.DependsOnCoverage() &&
         !shader_info->evaluates_centroid)
       func_signature.UsePostDepthCoverage();
     first_sample.emplace(
@@ -437,6 +439,8 @@ llvm::Error convert_dxbc_pixel_shader(
     func_signature.CreateFunction(name, context, module, 0, false);
   if (first_sample)
     llvm::air::MarkFirstSample(*function, first_sample->first, first_sample->second);
+  if (early_tests != pShaderInternal->ps_early_fragment_tests)
+    llvm::air::MarkUnlessWaiting(*function);
 
   auto entry_bb = llvm::BasicBlock::Create(context, "entry", function);
   auto epilogue_bb = llvm::BasicBlock::Create(context, "epilogue", function);
@@ -1171,6 +1175,7 @@ AIRCONV_API int SM50Initialize(
   uint64_t binding_uav_load_mask = 0;
   uint64_t binding_uav_atomic_mask = 0;
   uint64_t binding_uav_store_mask = 0;
+  uint64_t binding_uav_typed_store_mask = 0;
   uint64_t binding_srv_hi_mask = 0;
   uint64_t binding_srv_lo_mask = 0;
 
@@ -1338,6 +1343,8 @@ AIRCONV_API int SM50Initialize(
       binding_uav_atomic_mask |= bit;
     if (uav.stored || (uav.atomic && uav.rasterizer_order))
       binding_uav_store_mask |= bit;
+    if (uav.stored && uav.resource_type != ResourceType::NonApplicable)
+      binding_uav_typed_store_mask |= bit;
   }
 
   if (sm50_shader->shader_type == microsoft::D3D11_SB_HULL_SHADER &&
@@ -1367,6 +1374,7 @@ AIRCONV_API int SM50Initialize(
     pRefl->UAVLoadMask = binding_uav_load_mask;
     pRefl->UAVAtomicMask = binding_uav_atomic_mask;
     pRefl->UAVStoreMask = binding_uav_store_mask;
+    pRefl->UAVTypedStoreMask = binding_uav_typed_store_mask;
     pRefl->NumConstantBuffers = sm50_shader->args_reflection_cbuffer.size();
     pRefl->NumArguments = sm50_shader->args_reflection.size();
     if (sm50_shader->shader_type == microsoft::D3D11_SB_COMPUTE_SHADER) {
@@ -1434,6 +1442,7 @@ AIRCONV_API int SM50Initialize(
       pRefl->PixelShader.HasCoverageOutput = sm50_shader->ps_has_coverage_output;
       pRefl->PixelShader.HasDepthOutput = sm50_shader->ps_has_depth_output;
       pRefl->PixelShader.EarlyFragmentTests = sm50_shader->ps_early_fragment_tests;
+      pRefl->PixelShader.HasDiscard = sm50_shader->ps_has_discard;
     }
     pRefl->NumOutputElement = sm50_shader->max_output_register;
     pRefl->ArgumentTableQwords = binding_table.Size();
@@ -1506,6 +1515,18 @@ AIRCONV_API int SM50Compile(
     linkSamplePos(*pModule);
 
   runOptimizationPasses(*pModule);
+
+  SM50_SHADER_PSO_PIXEL_SHADER_DATA *pso_data = nullptr;
+  if (llvm::air::MayWait(*pModule) &&
+      args_get_data<SM50_SHADER_PSO_PIXEL_SHADER, SM50_SHADER_PSO_PIXEL_SHADER_DATA>(pArgs, &pso_data)) {
+    // Its stores stay lost: with them it could wait forever
+    auto unchanged = *pso_data;
+    unchanged.next = pArgs;
+    unchanged.no_early_tests = false;
+    return SM50Compile(
+      pShader, (SM50_SHADER_COMPILATION_ARGUMENT_DATA *)&unchanged, FunctionName, ppBitcode, ppError
+    );
+  }
 
   // Serialize AIR
   auto compiled = new SM50CompiledBitcodeInternal();

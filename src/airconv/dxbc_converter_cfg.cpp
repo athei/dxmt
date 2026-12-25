@@ -550,6 +550,7 @@ read_control_flow(
       bb_current->target = BasicBlockConditionalBranch{readCondition(Inst, 0, phase), fulfilled_, otherwise_};
       fulfilled_->target = BasicBlockUnconditionalBranch{otherwise_};
       fulfilled_->instructions.push_back(InstPixelDiscard{});
+      sm50_shader->ps_has_discard = 1;
       bb_current = otherwise_;
       break;
     }

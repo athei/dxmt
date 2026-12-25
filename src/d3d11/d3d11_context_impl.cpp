@@ -3546,7 +3546,7 @@ public:
   OMSetDepthStencilState(ID3D11DepthStencilState *pDepthStencilState, UINT StencilRef) override {
     std::lock_guard<mutex_t> lock(mutex);
 
-    bool was_enabled = DepthStencilEnabled();
+    const bool was_enabled = DepthStencilEnabled(), could_fail = DepthStencilCanFail();
     if (auto expected = com_cast<IMTLD3D11DepthStencilState>(pDepthStencilState)) {
       state_.OutputMerger.DepthStencilState = expected.ptr();
     } else {
@@ -3556,6 +3556,9 @@ public:
     dirty_state.set(DirtyState::DepthStencilState);
     // Without a pixel shader the pipeline rasterizes only with a depth or stencil test
     if (DepthStencilEnabled() != was_enabled && !state_.ShaderStages[PipelineStage::Pixel].Shader)
+      InvalidateRenderPipeline();
+    // See NoEarlyTests
+    if (DepthStencilCanFail() != could_fail && LosesEarlyStores())
       InvalidateRenderPipeline();
   }
 
@@ -5454,6 +5457,31 @@ public:
        writes memory */
     Desc.SampleCount = state_.OutputMerger.SampleCount;
     Desc.ShaderDepthBias = UseShaderDepthBias(Desc);
+    Desc.NoEarlyTests =
+        Desc.PixelShader && LosesEarlyStores() && !DepthStencilCanFail() && !TakesSamplesLate(Desc);
+  }
+
+  /**
+  Whether samples can go after the pixel shader ran. An occlusion query counts
+  them if the shader forces early tests (D3D11.3 16.12.1), and Metal does only
+  with [[early_fragment_tests]].
+  */
+  bool
+  TakesSamplesLate(const MTL_GRAPHICS_PIPELINE_DESC &Desc) {
+    auto &ps = Desc.PixelShader->reflection().PixelShader;
+    return ps.HasDiscard || ps.HasCoverageOutput || Desc.BlendState->IsAlphaToCoverage() ||
+           (~Desc.SampleMask & ((1u << Desc.SampleCount) - 1));
+  }
+
+  /**
+  Whether Metal drops writes of the pixel shader to textures and typed buffers
+  because it forces early tests, which it does with more than one sample
+  */
+  bool
+  LosesEarlyStores() {
+    auto PS = GetManagedShader<PipelineStage::Pixel>();
+    return PS && state_.OutputMerger.SampleCount > 1 && PS->reflection().PixelShader.EarlyFragmentTests &&
+           PS->reflection().UAVTypedStoreMask;
   }
 
   bool
@@ -5471,6 +5499,14 @@ public:
     }
     return !state_.OutputMerger.DSV && state_.Rasterizer.RasterizerState &&
            state_.Rasterizer.RasterizerState->IsSampleCountForced();
+  }
+
+  bool
+  DepthStencilCanFail() {
+    auto *state = state_.OutputMerger.DepthStencilState ? state_.OutputMerger.DepthStencilState
+                                                        : default_depth_stencil_state;
+    return state_.OutputMerger.DSV &&
+           state->CanFail(DepthStencilPlanarFlags(state_.OutputMerger.DSV->pixelFormat()));
   }
 
   bool

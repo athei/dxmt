@@ -125,6 +125,7 @@ struct MTL_PIXEL_SHADER_REFLECTION {
   uint32_t HasCoverageOutput;
   uint32_t HasDepthOutput : 1;
   uint32_t EarlyFragmentTests : 1;
+  uint32_t HasDiscard : 1;
 };
 
 struct MTL_SHADER_REFLECTION {
@@ -152,6 +153,8 @@ struct MTL_SHADER_REFLECTION {
   uint64_t UAVLoadMask;
   uint64_t UAVAtomicMask;
   uint64_t UAVStoreMask;
+  /* Those of a texture or typed buffer that the shader stores to */
+  uint64_t UAVTypedStoreMask;
   uint64_t SRVSlotMaskHi;
   uint64_t SRVSlotMaskLo;
   uint32_t NumOutputElement;
@@ -351,6 +354,10 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_DATA {
   /** the pipeline has more than one sample: a shader that runs per pixel writes
       its UAVs once for the pixel, not once for each covered sample */
   bool multisampled;
+  /** a shader that forces early tests runs without them, since Metal drops its
+      texture writes with more than one sample. Only for a pipeline without a
+      depth or stencil test that takes no sample away after the shader ran */
+  bool no_early_tests;
   uint32_t unorm_output_reg_mask;
   /** MTLPixelFormat */
   uint32_t pixel_formats[8];

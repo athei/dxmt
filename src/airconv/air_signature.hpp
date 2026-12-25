@@ -639,7 +639,7 @@ public:
   uint32_t DefineOutput(const FunctionOutput &output);
   uint32_t DefineMeshVertexOutput(const MeshVertexOutput &output);
   uint32_t DefineMeshPrimitiveOutput(const MeshPrimitiveOutput &output);
-  void UseEarlyFragmentTests() { early_fragment_tests = true; }
+  void UseEarlyFragmentTests(bool use = true) { early_fragment_tests = use; }
   /* InputInputCoverage has only the samples that pass the depth and stencil tests, which have to be early. A function
      cannot have both masks */
   void UsePostDepthCoverage() { post_depth_coverage = true; }

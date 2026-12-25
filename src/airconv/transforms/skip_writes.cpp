@@ -20,6 +20,7 @@ namespace llvm::air {
 using namespace PatternMatch;
 
 static constexpr const char *FirstSampleMetadata = "dxmt.first_sample";
+static constexpr const char *UnlessWaitingMetadata = "dxmt.unless_waiting";
 
 void
 MarkFirstSample(Function &F, unsigned Sample, unsigned Coverage) {
@@ -27,6 +28,16 @@ MarkFirstSample(Function &F, unsigned Sample, unsigned Coverage) {
   for (unsigned At : {0, 1})
     Arguments[At] = ConstantAsMetadata::get(ConstantInt::get(Type::getInt32Ty(F.getContext()), At ? Coverage : Sample));
   F.setMetadata(FirstSampleMetadata, MDNode::get(F.getContext(), Arguments));
+}
+
+void
+MarkUnlessWaiting(Function &F) {
+  F.setMetadata(UnlessWaitingMetadata, MDNode::get(F.getContext(), None));
+}
+
+bool
+MayWait(const Module &M) {
+  return any_of(M, [](const Function &F) { return F.getMetadata(UnlessWaitingMetadata); });
 }
 
 /* The sample index, or with 1 the mask of the covered samples. */
@@ -600,7 +611,12 @@ SkipWritesPass::run(Function &F, FunctionAnalysisManager &AM) {
     if (WritesDeviceMemory(I) &&
         (FirstSample || any_of(Discards, [&](auto *Discard) { return isPotentiallyReachable(Discard, &I); })))
       Writes.push_back(&I);
-  if (Writes.empty() || !Loops(F, SampleIndex(F), AM.getResult<LoopAnalysis>(F)).End())
+  if (Writes.empty() && !F.getMetadata(UnlessWaitingMetadata))
+    return PreservedAnalyses::all();
+  if (!Loops(F, SampleIndex(F), AM.getResult<LoopAnalysis>(F)).End())
+    return PreservedAnalyses::all();
+  F.setMetadata(UnlessWaitingMetadata, nullptr);
+  if (Writes.empty())
     return PreservedAnalyses::all();
 
   IRBuilder<> Entry(&F.getEntryBlock(), F.getEntryBlock().getFirstInsertionPt());

@@ -29,6 +29,8 @@ struct MTL_GRAPHICS_PIPELINE_DESC {
   /* SM50_SHADER_DEPTH_BIAS: unless NONE, the fragment function adds the depth
      bias and the hardware bias is 0 */
   uint8_t ShaderDepthBias;
+  /* The pixel shader forces early tests and runs without them, see SM50_SHADER_PSO_PIXEL_SHADER_DATA */
+  bool NoEarlyTests;
   /* SM50_STREAM_OUTPUT_TOPOLOGY of a pipeline that streams out from the
      vertex shader */
   uint8_t SOTopology;
@@ -75,6 +77,7 @@ template <> struct hash<MTL_GRAPHICS_PIPELINE_DESC> {
     state.add((size_t)v.GSPassthrough);
     state.add((size_t)v.SampleCount);
     state.add((size_t)v.ShaderDepthBias);
+    state.add((size_t)v.NoEarlyTests);
     state.add((size_t)v.SOTopology);
     state.add((size_t)v.NumColorAttachments);
     for (unsigned i = 0; i < v.NumColorAttachments; i++) {
@@ -147,6 +150,7 @@ template <> struct equal_to<MTL_GRAPHICS_PIPELINE_DESC> {
            (x.SampleMask == y.SampleMask) &&
            (x.GSPassthrough == y.GSPassthrough) &&
            (x.ShaderDepthBias == y.ShaderDepthBias) &&
+           (x.NoEarlyTests == y.NoEarlyTests) &&
            (x.SOTopology == y.SOTopology);
   }
 };

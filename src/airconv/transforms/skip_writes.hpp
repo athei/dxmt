@@ -11,6 +11,18 @@ namespace llvm::air {
 void MarkFirstSample(Function &F, unsigned Sample, unsigned Coverage);
 
 /**
+ * Marks a function whose stores Metal would lose if it was converted as the shader says. SkipWritesPass removes the mark
+ * if each loop is known to end without the run's own writes.
+ */
+void MarkUnlessWaiting(Function &F);
+
+/**
+ * Whether a function still has that mark. A loop of it can wait for good for what its own store changes, which it does
+ * not while the store is lost.
+ */
+bool MayWait(const Module &M);
+
+/**
  * Skips what a fragment function writes to device memory after a discard. Direct3D changes nothing there then (D3D11.3
  * 16.13), but Metal keeps such writes. Also what a run of another sample than the first one writes, if the function is
  * marked.
