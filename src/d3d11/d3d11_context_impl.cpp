@@ -683,39 +683,33 @@ public:
     SrcBox.bottom = std::min(SrcBox.bottom, Src.Height);
     SrcBox.back = std::min(SrcBox.back, Src.Depth);
 
-    if ((DstFormat.Flag & MTL_DXGI_FORMAT_BC) == (SrcFormat.Flag & MTL_DXGI_FORMAT_BC)) {
-      // Discard, if the copy overflow
-      if ((DstX + SrcBox.right - SrcBox.left) > Dst.Width)
-        return;
-      if ((DstY + SrcBox.bottom - SrcBox.top) > Dst.Height)
-        return;
-      if ((DstZ + SrcBox.back - SrcBox.front) > Dst.Depth)
-        return;
-    }
-
     DstOrigin = {DstX, DstY, DstZ};
     SrcOrigin = {SrcBox.left, SrcBox.top, SrcBox.front};
     SrcSize = {SrcBox.right - SrcBox.left, SrcBox.bottom - SrcBox.top, SrcBox.back - SrcBox.front};
     DstSize = SrcSize;
 
-    if ((DstFormat.Flag & MTL_DXGI_FORMAT_BC) != (SrcFormat.Flag & MTL_DXGI_FORMAT_BC)) {
-      if (SrcFormat.Flag & MTL_DXGI_FORMAT_BC) {
-        DstSize.width = align(SrcSize.width, 4u) >> 2;
-        DstSize.height = align(SrcSize.height, 4u) >> 2;
-        if (DstX + DstSize.width > Dst.Width || DstY + DstSize.height > Dst.Height)
-          return;
-      } else {
-        DstSize.width = SrcSize.width << 2;
-        DstSize.height = SrcSize.height << 2;
-        // a mip that ends inside a block has all of it
-        if (DstX + DstSize.width > align(Dst.Width, 4u) || DstY + DstSize.height > align(Dst.Height, 4u))
-          return;
-        DstSize.width = std::min<uint32_t>(DstSize.width, Dst.Width - DstX);
-        DstSize.height = std::min<uint32_t>(DstSize.height, Dst.Height - DstY);
+    if (SrcFormat.Flag & MTL_DXGI_FORMAT_BC) {
+      DstSize.width = align(SrcSize.width, 4u);
+      DstSize.height = align(SrcSize.height, 4u);
+      if (!(DstFormat.Flag & MTL_DXGI_FORMAT_BC)) {
+        DstSize.width >>= 2;
+        DstSize.height >>= 2;
       }
-      if (DstZ + DstSize.depth > Dst.Depth)
-        return;
+    } else if (DstFormat.Flag & MTL_DXGI_FORMAT_BC) {
+      DstSize.width = SrcSize.width << 2;
+      DstSize.height = SrcSize.height << 2;
     }
+
+    // Discard, if the copy overflows. A mip that ends inside a block has all of it
+    uint32_t dst_block = DstFormat.Flag & MTL_DXGI_FORMAT_BC ? 4 : 1;
+    if (DstX + DstSize.width > align(Dst.Width, dst_block))
+      return;
+    if (DstY + DstSize.height > align(Dst.Height, dst_block))
+      return;
+    if (DstZ + DstSize.depth > Dst.Depth)
+      return;
+    DstSize.width = std::min<uint32_t>(DstSize.width, Dst.Width - DstX);
+    DstSize.height = std::min<uint32_t>(DstSize.height, Dst.Height - DstY);
 
     Invalid = false;
   }
@@ -4645,7 +4639,9 @@ public:
           auto dst_format = dst_->pixelFormat();
           auto src = enc.access(src_, cmd.Src.MipLevel, cmd.Src.ArraySlice, ResourceAccess::Read);
           auto dst = enc.access(dst_, cmd.Dst.MipLevel, cmd.Dst.ArraySlice, ResourceAccess::Write);
-          if (Forget_sRGB(dst_format) != Forget_sRGB(src_format) || cmd.DimensionIncompatible) {
+          // one end of the copy can be a compressed mip that ends inside a block
+          bool different_size = cmd.SrcSize.width != cmd.DstSize.width || cmd.SrcSize.height != cmd.DstSize.height;
+          if (Forget_sRGB(dst_format) != Forget_sRGB(src_format) || cmd.DimensionIncompatible || different_size) {
 
             // bitcast, using a temporary buffer
             size_t bytes_per_row, bytes_per_image, bytes_total;
@@ -4677,7 +4673,7 @@ public:
             cmd_cptex.src_offset = offset;
             cmd_cptex.bytes_per_row = bytes_per_row;
             cmd_cptex.bytes_per_image = bytes_per_image;
-            cmd_cptex.size = cmd.SrcSize;
+            cmd_cptex.size = cmd.DstSize;
             cmd_cptex.dst = dst;
             cmd_cptex.slice = cmd.Dst.ArraySlice;
             cmd_cptex.level = cmd.Dst.MipLevel;
