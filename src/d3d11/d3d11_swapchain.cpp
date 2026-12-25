@@ -52,6 +52,34 @@ WMTPixelFormat ConvertSwapChainFormat(DXGI_FORMAT format) {
   }
 }
 
+static bool
+IsFlipEffect(DXGI_SWAP_EFFECT effect) {
+  return effect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL || effect == DXGI_SWAP_EFFECT_FLIP_DISCARD;
+}
+
+/* What Windows returns for a back buffer format, at creation and in ResizeBuffers. The Metal layer aborts on a format
+   it cannot display. */
+static HRESULT
+CheckSwapChainFormat(DXGI_FORMAT format, DXGI_SWAP_EFFECT effect) {
+  if (IsFlipEffect(effect)) {
+    switch (format) {
+    case DXGI_FORMAT_R16G16B16A16_FLOAT:
+    case DXGI_FORMAT_R10G10B10A2_UNORM:
+    case DXGI_FORMAT_R8G8B8A8_UNORM:
+    case DXGI_FORMAT_B8G8R8A8_UNORM:
+      break;
+    default:
+      WARN("DXGISwapChain: invalid format ", format, " for a flip swap effect");
+      return DXGI_ERROR_INVALID_CALL;
+    }
+  }
+  if (ConvertSwapChainFormat(format) == WMTPixelFormatInvalid) {
+    WARN("DXGISwapChain: unsupported back buffer format ", format);
+    return E_INVALIDARG;
+  }
+  return S_OK;
+}
+
 // A width or height of 0 takes the window's client area, and a window
 // without a client area gets 8x8 buffers, as on Windows. WidthFallback and
 // HeightFallback say whether that dimension is the 8, which neither the
@@ -270,10 +298,14 @@ public:
     if (desc_.BufferUsage & DXGI_USAGE_UNORDERED_ACCESS)
       backbuffer_desc_.BindFlags |= D3D11_BIND_UNORDERED_ACCESS;
 
-    // FIXME: check HRESULT!
     // The sizes passed in, so that ResizeBuffersBase decides again which of
     // them are the 8x8 fallback
-    ResizeBuffersBase(0, pDesc->Width, pDesc->Height, DXGI_FORMAT_UNKNOWN, desc_.Flags);
+    creation_result_ = ResizeBuffersBase(0, pDesc->Width, pDesc->Height, DXGI_FORMAT_UNKNOWN, desc_.Flags);
+    if (FAILED(creation_result_)) {
+      // It never took over the window, so its destructor has nothing to restore
+      fullscreen_desc_.Windowed = TRUE;
+      return;
+    }
     // Without the saved window state, releasing the swap chain could not
     // restore the window
     if (!fullscreen_desc_.Windowed && FAILED(EnterFullscreenMode(nullptr))) {
@@ -489,9 +521,12 @@ public:
     return S_OK;
   }
 
-  // A swap chain that could not enter fullscreen mode at its creation is a
-  // windowed one, which the call reports with DXGI_STATUS_OCCLUDED
+  // A failure if there are no back buffers. A swap chain that could not enter
+  // fullscreen mode at its creation is a windowed one, which the call reports
+  // with DXGI_STATUS_OCCLUDED
   HRESULT CreationStatus(const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc) {
+    if (FAILED(creation_result_))
+      return creation_result_;
     return pFullscreenDesc && !pFullscreenDesc->Windowed && IsWindowed() ? DXGI_STATUS_OCCLUDED : S_OK;
   }
 
@@ -728,65 +763,83 @@ public:
     if ((desc_.Flags ^ Flags) & PreserveFlags)
       return E_INVALIDARG;
 
-    if (BufferCount)
-      desc_.BufferCount = BufferCount;
-    extra_backbuffers_.clear();
-    rotation_buffer_ = nullptr;
-    ResolveBufferSize(hWnd, Width, Height, width_fallback_, height_fallback_);
-    desc_.Width = Width;
-    desc_.Height = Height;
     if (Format != DXGI_FORMAT_UNKNOWN) {
-      if (ConvertSwapChainFormat(Format) != WMTPixelFormatInvalid)
-        desc_.Format = Format;
+      if (HRESULT hr = CheckSwapChainFormat(Format, desc_.SwapEffect); FAILED(hr))
+        return hr;
     }
 
-    backbuffer_ = nullptr;
-    backbuffer_desc_.Width = desc_.Width;
-    backbuffer_desc_.Height = desc_.Height;
-
-    ApplyLayerProps();
-
-    backbuffer_desc_.Format = desc_.Format;
+    // What can fail comes first: a resize that is refused leaves the swap
+    // chain as it was
+    auto desc = desc_;
+    auto backbuffer_desc = backbuffer_desc_;
+    bool width_fallback, height_fallback;
+    ResolveBufferSize(hWnd, Width, Height, width_fallback, height_fallback);
+    desc.Width = Width;
+    desc.Height = Height;
+    if (BufferCount)
+      desc.BufferCount = BufferCount;
+    if (Format != DXGI_FORMAT_UNKNOWN)
+      desc.Format = Format;
     // d2d1 accepts a GDI-compatible target only on such a texture. Once set,
     // the flag stays in desc_.Flags (GetDesc reports it) and on the back
     // buffers, so a resize that passes 0 keeps both in agreement.
-    desc_.Flags = Flags | (desc_.Flags & DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE);
-    if (desc_.Flags & DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE)
-      backbuffer_desc_.MiscFlags |= D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+    desc.Flags = Flags | (desc_.Flags & DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE);
 
-    backbuffer_ = nullptr;
-    if (FAILED(dxmt::CreateDeviceTexture2D(
-            device_, &backbuffer_desc_, nullptr, reinterpret_cast<ID3D11Texture2D1 **>(&backbuffer_)
-        )))
-      return E_FAIL;
-    // CreateDeviceTexture2D returns public reference, change to private one here
-    backbuffer_->AddRefPrivate();
-    backbuffer_->Release();
-    backbuffer_->swapchain_usage_ = BackBufferUsage();
+    backbuffer_desc.Width = desc.Width;
+    backbuffer_desc.Height = desc.Height;
+    backbuffer_desc.Format = desc.Format;
+    if (desc.Flags & DXGI_SWAP_CHAIN_FLAG_GDI_COMPATIBLE)
+      backbuffer_desc.MiscFlags |= D3D11_RESOURCE_MISC_GDI_COMPATIBLE;
+
+    Com<D3D11ResourceCommon> backbuffer;
+    if (HRESULT hr = dxmt::CreateDeviceTexture2D(
+            device_, &backbuffer_desc, nullptr, reinterpret_cast<ID3D11Texture2D1 **>(&backbuffer)
+        );
+        FAILED(hr))
+      return hr;
 
     if constexpr (EnableMetalFX) {
-      D3D11_TEXTURE2D_DESC1 upscaled_desc_ = backbuffer_desc_;
-      upscaled_desc_.Height *= scale_factor;
-      upscaled_desc_.Width *= scale_factor;
-      upscaled_backbuffer_ = nullptr;
-      if (FAILED(dxmt::CreateDeviceTexture2D(
-              device_, &upscaled_desc_, nullptr, reinterpret_cast<ID3D11Texture2D1 **>(&upscaled_backbuffer_)
-          )))
-        return E_FAIL;
-
-      WMTFXSpatialScalerInfo info;
-      info.input_height = desc_.Height;
-      info.input_width = desc_.Width;
-      info.output_height = desc_.Height * scale_factor;
-      info.output_width = desc_.Width * scale_factor;
-      info.color_format = backbuffer_->texture()->pixelFormat();
-      info.output_format =upscaled_backbuffer_->texture()->pixelFormat();
-      metalfx_scaler = new SpatialScaler(device_->GetMTLDevice(), info);
-      D3D11_ASSERT(metalfx_scaler && "otherwise metalfx failed to initialize");
+      if (HRESULT hr = CreateScaler(backbuffer_desc, backbuffer->texture()->pixelFormat()); FAILED(hr))
+        return hr;
     }
 
+    desc_ = desc;
+    backbuffer_desc_ = backbuffer_desc;
+    width_fallback_ = width_fallback;
+    height_fallback_ = height_fallback;
+    extra_backbuffers_.clear();
+    rotation_buffer_ = nullptr;
+    backbuffer_ = backbuffer.prvRef();
+    backbuffer_->swapchain_usage_ = BackBufferUsage();
+    ApplyLayerProps();
     return S_OK;
   };
+
+  /* The MetalFX scaler of a back buffer and the texture it writes. Both stay as they were on a failure. */
+  HRESULT
+  CreateScaler(const D3D11_TEXTURE2D_DESC1 &Desc, WMTPixelFormat Format) {
+    D3D11_TEXTURE2D_DESC1 upscaled_desc = Desc;
+    upscaled_desc.Height *= scale_factor;
+    upscaled_desc.Width *= scale_factor;
+    Com<D3D11ResourceCommon> upscaled;
+    if (HRESULT hr = dxmt::CreateDeviceTexture2D(
+            device_, &upscaled_desc, nullptr, reinterpret_cast<ID3D11Texture2D1 **>(&upscaled)
+        );
+        FAILED(hr))
+      return hr;
+
+    WMTFXSpatialScalerInfo info;
+    info.input_height = Desc.Height;
+    info.input_width = Desc.Width;
+    info.output_height = Desc.Height * scale_factor;
+    info.output_width = Desc.Width * scale_factor;
+    info.color_format = Format;
+    info.output_format = upscaled->texture()->pixelFormat();
+    metalfx_scaler = new SpatialScaler(device_->GetMTLDevice(), info);
+    D3D11_ASSERT(metalfx_scaler && "otherwise metalfx failed to initialize");
+    upscaled_backbuffer_ = std::move(upscaled);
+    return S_OK;
+  }
 
   DXMT_HOTPATCHABLE
   HRESULT
@@ -1367,6 +1420,7 @@ private:
   WMT::Object native_view_;
   WMT::MetalLayer layer_weak_;
   ULONG presentation_count_;
+  HRESULT creation_result_ = S_OK;
   DXGI_SWAP_CHAIN_DESC1 desc_;
   // Whether desc_.Width and desc_.Height are ResolveBufferSize's 8x8 fallback
   bool width_fallback_ = false;
@@ -1401,6 +1455,23 @@ private:
   float scale_factor = 1.0;
 };
 
+/* Gives out a new swap chain, or releases one that has no back buffers. */
+template <bool EnableMetalFX>
+static HRESULT
+Finish(
+    MTLD3D11SwapChain<EnableMetalFX> *swapchain, const DXGI_SWAP_CHAIN_FULLSCREEN_DESC *pFullscreenDesc,
+    IDXGISwapChain1 **ppSwapChain
+) {
+  HRESULT hr = swapchain->CreationStatus(pFullscreenDesc);
+  if (FAILED(hr)) {
+    WARN("CreateSwapChain: failed to create the back buffers, hr ", hr);
+    swapchain->Release();
+    return hr;
+  }
+  *ppSwapChain = swapchain;
+  return hr;
+}
+
 HRESULT
 CreateSwapChain(
     IDXGIFactory1 *pFactory, MTLD3D11Device *pDevice, HWND hWnd, const DXGI_SWAP_CHAIN_DESC1 *pDesc,
@@ -1412,29 +1483,13 @@ CreateSwapChain(
     return DXGI_ERROR_INVALID_CALL;
   InitReturnPtr(ppSwapChain);
 
-  // The back buffer format is checked as Windows does it, before the window
-  // and before the Metal layer, which aborts on formats it cannot display
+  // The back buffer format is checked before the window, as on Windows
   if (pDesc->Format == DXGI_FORMAT_UNKNOWN) {
     WARN("CreateSwapChain: DXGI_FORMAT_UNKNOWN back buffer format");
     return E_INVALIDARG;
   }
-  if (pDesc->SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL ||
-      pDesc->SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD) {
-    switch (pDesc->Format) {
-    case DXGI_FORMAT_R16G16B16A16_FLOAT:
-    case DXGI_FORMAT_R10G10B10A2_UNORM:
-    case DXGI_FORMAT_R8G8B8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_UNORM:
-      break;
-    default:
-      WARN("CreateSwapChain: invalid format ", pDesc->Format, " for a flip swap effect");
-      return DXGI_ERROR_INVALID_CALL;
-    }
-  }
-  if (ConvertSwapChainFormat(pDesc->Format) == WMTPixelFormatInvalid) {
-    WARN("CreateSwapChain: unsupported back buffer format ", pDesc->Format);
-    return E_INVALIDARG;
-  }
+  if (HRESULT hr = CheckSwapChainFormat(pDesc->Format, pDesc->SwapEffect); FAILED(hr))
+    return hr;
 
   if (!wsi::isWindow(hWnd)) {
     WARN("CreateSwapChain: invalid window ", hWnd);
@@ -1460,20 +1515,22 @@ CreateSwapChain(
   }
   if (env::getEnvVar("DXMT_METALFX_SPATIAL_SWAPCHAIN") == "1") {
     if (pDevice->GetMTLDevice().supportsFXSpatialScaler()) {
-      auto swapchain = new MTLD3D11SwapChain<true>(
-          pFactory, pDevice, layer_factory.ptr(), hWnd, native_view, layer, pDesc, pFullscreenDesc
+      return Finish(
+          new MTLD3D11SwapChain<true>(
+              pFactory, pDevice, layer_factory.ptr(), hWnd, native_view, layer, pDesc, pFullscreenDesc
+          ),
+          pFullscreenDesc, ppSwapChain
       );
-      *ppSwapChain = swapchain;
-      return swapchain->CreationStatus(pFullscreenDesc);
     } else {
       WARN("MetalFX spatial scaler is not supported on this device");
     }
   }
-  auto swapchain = new MTLD3D11SwapChain<false>(
-      pFactory, pDevice, layer_factory.ptr(), hWnd, native_view, layer, pDesc, pFullscreenDesc
+  return Finish(
+      new MTLD3D11SwapChain<false>(
+          pFactory, pDevice, layer_factory.ptr(), hWnd, native_view, layer, pDesc, pFullscreenDesc
+      ),
+      pFullscreenDesc, ppSwapChain
   );
-  *ppSwapChain = swapchain;
-  return swapchain->CreationStatus(pFullscreenDesc);
 };
 
 } // namespace dxmt
