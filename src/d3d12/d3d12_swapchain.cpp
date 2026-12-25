@@ -89,10 +89,9 @@ GetMonitorFormatBpp(DXGI_FORMAT Format) {
   case DXGI_FORMAT_B8G8R8X8_UNORM_SRGB:
   case DXGI_FORMAT_R10G10B10A2_UNORM:
   case DXGI_FORMAT_R10G10B10_XR_BIAS_A2_UNORM:
-    return 32;
-
+  // Scanned out in a mode of the desktop, whose depth is not that of the back buffer
   case DXGI_FORMAT_R16G16B16A16_FLOAT:
-    return 64;
+    return 32;
 
   default:
     Logger::warn(str::format("GetMonitorFormatBpp: Unknown format: ", Format));
