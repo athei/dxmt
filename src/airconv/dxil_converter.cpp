@@ -450,9 +450,11 @@ initialize_pixel_signature(dxmt::dxbc::SM50ShaderInternal *shader) {
         auto user = element_attribute_name(element, row);
         if (auto err = user.takeError())
           return err;
-        shader->signature_handlers.push_back([=, user = *user, reg = reg + row,
-                                              interpolation = *interpolation](SignatureContext &ctx) {
-          bool pull_mode = bool(ctx.pull_mode_reg_mask & (1 << i)) && interpolation != air::Interpolation::flat;
+        shader->signature_handlers.push_back([=, user = *user, reg = reg + row, interpolation = *interpolation,
+                                              component_type = element.component_type](SignatureContext &ctx) {
+          // PullsCentroid first, it has the coverage declared for an input that is evaluated elsewhere too
+          bool pull_mode = (component_type == ComponentType::F32 && ctx.PullsCentroid(interpolation)) ||
+                           (bool(ctx.pull_mode_reg_mask & (1 << i)) && interpolation != air::Interpolation::flat);
           uint32_t arg = ctx.func_signature.DefineInput(
               air::InputFragmentStageIn{
                   .user = user, .type = *msl_type, .interpolation = interpolation, .pull_mode = pull_mode
@@ -1167,6 +1169,8 @@ initialize_shader(dxmt::dxbc::SM50ShaderInternal *shader, const Info &info) {
         if (reg_index.value() > 31)
           return unsupported("dxil: eval index larger than 31");
         shader_info.pull_mode_reg_mask |= (1 << reg_index.value());
+        if (*opcode == kOpEvalCentroid)
+          shader_info.evaluates_centroid = true;
         break;
       }
       case kOpMsad:

@@ -363,6 +363,7 @@ llvm::Error convert_dxbc_pixel_shader(
 
   io_binding_map resource_map;
   air::AirType types(context);
+  std::optional<uint32_t> centroid_coverage;
 
   {
     SignatureContext sig_ctx(prologue, epilogue, func_signature, resource_map);
@@ -378,6 +379,8 @@ llvm::Error convert_dxbc_pixel_shader(
     for (auto &p : pShaderInternal->signature_handlers) {
       p(sig_ctx);
     }
+    if (sig_ctx.pulls_centroid || (shader_info->evaluates_centroid && pso_sample_mask != 0xffffffff))
+      centroid_coverage = func_signature.DefineInput(air::InputInputCoverage{});
   }
   if (pso_depth_bias != SM50_SHADER_DEPTH_BIAS_NONE) {
     auto depth_argument = pso_depth_bias == SM50_SHADER_DEPTH_BIAS_GREATER ? air::DepthArgument::greater
@@ -446,6 +449,10 @@ llvm::Error convert_dxbc_pixel_shader(
       },
       builder, nulldbg
   );
+  if (centroid_coverage) {
+    air.CentroidCoverage = function->getArg(*centroid_coverage);
+    air.CentroidMask = pso_sample_mask;
+  }
 
   setup_metal_version(module, metal_version);
 

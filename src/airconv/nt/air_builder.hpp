@@ -327,6 +327,14 @@ public:
 
   Value *CreateInterpolateAtCentroid(Value *Interpoant, bool Perspective);
 
+  /* The covered samples and the sample mask of a pixel shader whose centroids are among the samples of both, and not
+     Metal's */
+  Value *CentroidCoverage = nullptr;
+  uint32_t CentroidMask = 0;
+
+  /* Whether the centroid is the pixel's center, and the sample it is at otherwise */
+  std::pair<Value *, Value *> CreateCentroidSample();
+
   Value *CreateInterpolateAtSample(Value *Interpoant, Value *SampleIndex, bool Perspective);
 
   Value *CreateInterpolateAtOffset(Value *Interpoant, Value *Offset, bool Perspective);

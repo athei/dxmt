@@ -465,7 +465,9 @@ void handle_signature_ps(
     if (sig.mask() == 0) break;
     signature_handlers.push_back([=, type = sig.componentType(), name = sig.consistentAttributeName()]
     (SignatureContext &ctx) {
-      bool pull_mode = bool(ctx.pull_mode_reg_mask & (1 << reg)) && interpolation != air::Interpolation::flat;
+      // PullsCentroid first, it has the coverage declared for an input that is evaluated elsewhere too
+      bool pull_mode = ctx.PullsCentroid(interpolation) ||
+                       (bool(ctx.pull_mode_reg_mask & (1 << reg)) && interpolation != air::Interpolation::flat);
       auto assigned_index = ctx.func_signature.DefineInput(InputFragmentStageIn{
         .user = name, .type = to_msl_type(type), .interpolation = interpolation, .pull_mode = pull_mode
       });

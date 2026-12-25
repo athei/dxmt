@@ -1748,8 +1748,28 @@ AIRBuilder::CreateInterpolateAtCenter(Value *Interpoant, bool Perspective) {
   return builder.CreateCall(Fn, {Interpoant});
 }
 
+std::pair<Value *, Value *>
+AIRBuilder::CreateCentroidSample() {
+  // As WARP: the center if all samples are left after the mask, or else the first one left. Without one, in a helper for
+  // example, the pixel counts as covered. D3D11.3 3.5.5 does not say that the mask applies to a pixel covered whole.
+  auto All = builder.CreateSub(builder.CreateShl(getInt(1), CreateGetNumSamples()), getInt(1));
+  auto OrElse = [&](Value *Samples, Value *Other) {
+    return builder.CreateSelect(builder.CreateICmpNE(Samples, getInt(0)), Samples, Other);
+  };
+  auto Mask = OrElse(builder.CreateAnd(All, CentroidMask), All);
+  auto Samples = OrElse(builder.CreateAnd(CentroidCoverage, Mask), Mask);
+  return {builder.CreateICmpEQ(Samples, All), CreateCountZero(Samples, true)};
+}
+
 Value *
 AIRBuilder::CreateInterpolateAtCentroid(Value *Interpoant, bool Perspective) {
+  if (CentroidCoverage) {
+    auto [IsCenter, Sample] = CreateCentroidSample();
+    return builder.CreateSelect(
+        IsCenter, CreateInterpolateAtCenter(Interpoant, Perspective),
+        CreateInterpolateAtSample(Interpoant, Sample, Perspective)
+    );
+  }
   auto &Context = getContext();
   auto Attrs = AttributeList::get(
       Context, {{1U, Attribute::get(Context, Attribute::AttrKind::NoCapture)},

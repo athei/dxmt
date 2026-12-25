@@ -288,6 +288,8 @@ struct SignatureContext {
   uint32_t pull_mode_reg_mask;
   uint32_t unorm_output_reg_mask;
   uint32_t pso_sample_mask;
+  // a handler has declared an input that is interpolated at the centroid in the shader
+  bool pulls_centroid;
   // it is considered optional (as a hint)
   air::MTLPixelFormat pixel_formats[8];
 
@@ -304,9 +306,20 @@ struct SignatureContext {
       skip_vertex_output(false),
       pull_mode_reg_mask(0),
       unorm_output_reg_mask(0),
-      pso_sample_mask(0xffffffff) {
+      pso_sample_mask(0xffffffff),
+      pulls_centroid(false) {
     memset(pixel_formats, 0, sizeof(pixel_formats));
   };
+
+  /* Metal's centroid does not know the sample mask */
+  bool
+  PullsCentroid(air::Interpolation interpolation) {
+    if (pso_sample_mask == 0xffffffff || (interpolation != air::Interpolation::centroid_perspective &&
+                                          interpolation != air::Interpolation::centroid_no_perspective))
+      return false;
+    pulls_centroid = true;
+    return true;
+  }
 };
 
 RegisterComponentType component_type_from_pixel_format(air::MTLPixelFormat format);
