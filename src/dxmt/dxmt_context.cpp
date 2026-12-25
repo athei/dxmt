@@ -917,6 +917,9 @@ ArgumentEncodingContext::encodeShaderResources(
                          (reflection->UAVLoadMask & slot_bit ? ResourceAccess::Load : 0) |
                          (reflection->UAVStoreMask & slot_bit ? ResourceAccess::Store : 0) |
                          (reflection->UAVAtomicMask & slot_bit ? ResourceAccess::Atomic : 0);
+      // the counter has no tracker, its order is that of the records
+      if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_UAV_COUNTER)
+        access_flags |= ResourceAccess::Write;
 
       if (arg.Flags & MTL_SM50_SHADER_ARGUMENT_BUFFER) {
         if (uav.buffer.ptr()) {
