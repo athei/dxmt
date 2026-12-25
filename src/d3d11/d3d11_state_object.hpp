@@ -22,6 +22,7 @@ DEFINE_COM_INTERFACE("03629ed8-bcdd-4582-8997-3817209a34f4",
   virtual bool IsScissorEnabled() = 0;
   /* the sample count of a pass without targets: ForcedSampleCount, or the most the GPU has below it */
   virtual uint32_t UAVOnlySampleCount() = 0;
+  virtual bool IsSampleCountForced() = 0;
 };
 
 DEFINE_COM_INTERFACE("b01aaffa-b4d3-478a-91be-6195f215aaba",

@@ -510,6 +510,8 @@ public:
 
   uint32_t UAVOnlySampleCount() { return uav_only_sample_count_; }
 
+  bool IsSampleCountForced() { return desc_.ForcedSampleCount != 0; }
+
 private:
   uint32_t uav_only_sample_count_;
   const D3D11_RASTERIZER_DESC2 desc_;

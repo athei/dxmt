@@ -3594,7 +3594,8 @@ public:
         if (current_rs->IsScissorEnabled() != expected->IsScissorEnabled()) {
           dirty_state.set(DirtyState::Scissors);
         }
-        if (IsEmulatedD24Bound() && current_rs->ShaderDepthBias() != expected->ShaderDepthBias()) {
+        if ((IsEmulatedD24Bound() && current_rs->ShaderDepthBias() != expected->ShaderDepthBias()) ||
+            current_rs->IsSampleCountForced() != expected->IsSampleCountForced()) {
           InvalidateRenderPipeline();
         }
         state_.Rasterizer.RasterizerState = expected.ptr();
@@ -3608,8 +3609,9 @@ public:
         if (state_.Rasterizer.RasterizerState->IsScissorEnabled() != default_rasterizer_state->IsScissorEnabled()) {
           dirty_state.set(DirtyState::Scissors);
         }
-        if (IsEmulatedD24Bound() &&
-            state_.Rasterizer.RasterizerState->ShaderDepthBias() != default_rasterizer_state->ShaderDepthBias()) {
+        if ((IsEmulatedD24Bound() &&
+             state_.Rasterizer.RasterizerState->ShaderDepthBias() != default_rasterizer_state->ShaderDepthBias()) ||
+            state_.Rasterizer.RasterizerState->IsSampleCountForced()) {
           InvalidateRenderPipeline();
         }
       }
@@ -5436,7 +5438,7 @@ public:
                                                 : Desc.SOLayout->RasterizedStream() == 0));
     if (!Desc.RasterizationEnabled)
       Desc.PixelShader = nullptr; // Even rasterization is disabled, Metal still checks if VS-PS signatures match.
-    Desc.SampleMask = state_.OutputMerger.SampleMask;
+    Desc.SampleMask = IsSampleMaskUnused(Desc) ? ~0u : state_.OutputMerger.SampleMask;
     // The emulated stream output of a pass-through geometry shader has no
     // geometry shader; the layout keeps what the shader passes through
     Desc.GSPassthrough = GS                ? GS->reflection().GeometryShader.GSPassThrough
@@ -5458,6 +5460,17 @@ public:
   DepthStencilEnabled() {
     return (state_.OutputMerger.DepthStencilState ? state_.OutputMerger.DepthStencilState : default_depth_stencil_state)
         ->IsEnabled();
+  }
+
+  /* The mask is for the samples of the targets, not for those of a forced sample count (D3D11.3 3.5.6) */
+  bool
+  IsSampleMaskUnused(const MTL_GRAPHICS_PIPELINE_DESC &Desc) {
+    for (unsigned i = 0; i < Desc.NumColorAttachments; i++) {
+      if (Desc.ColorAttachmentFormats[i] != WMTPixelFormatInvalid)
+        return false;
+    }
+    return !state_.OutputMerger.DSV && state_.Rasterizer.RasterizerState &&
+           state_.Rasterizer.RasterizerState->IsSampleCountForced();
   }
 
   bool
