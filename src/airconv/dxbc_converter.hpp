@@ -220,6 +220,12 @@ struct io_binding_map {
      streams out, in the vertex and the geometry shader, so that they run
      once, in the pass that writes */
   bool skip_uav_writes = false;
+  /* the UAVs of a pixel shader whose stores are atomic, see SM50_SHADER_PSO_PIXEL_SHADER_DATA */
+  uint64_t atomic_store_mask = 0;
+  bool
+  stores_with_atomics(uint32_t uav) const {
+    return uav < 64 && (atomic_store_mask >> uav) & 1;
+  }
   /* i1 of the vertex function of the geometry pipeline: the thread owns its
      vertex. UAV stores and atomics run only where it is true, and an atomic
      returns 0 elsewhere; null runs them everywhere */

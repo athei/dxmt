@@ -84,7 +84,8 @@ public:
           pDesc->SampleMask, pDesc->BlendState->IsDualSourceBlending(),
           depth_stencil_format == WMTPixelFormatInvalid,
           unorm_output_reg_mask, pDesc->ShaderDepthBias,
-          pDesc->SampleCount > 1 && pDesc->PixelShader->reflection().UAVSlotMask, pDesc->NoEarlyTests});
+          pDesc->SampleCount > 1 && pDesc->PixelShader->reflection().UAVSlotMask, pDesc->NoEarlyTests,
+          pDesc->AtomicStoreMask});
       ps_valid_render_targets = pDesc->PixelShader->reflection().PSValidRenderTargets;
     } else {
       PixelShader = nullptr;

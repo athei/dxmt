@@ -1546,15 +1546,19 @@ Converter::operator()(const InstLoadUAVTyped &load) {
     Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
 
   const bool ReadWrite = Tex->Texture.memory_access == Texture::acesss_readwrite;
+  // find_atomic_stores does not know the stores that are atomic for this pipeline alone
+  const bool StoresWithAtomics = res.stores_with_atomics(load.src_uav.range_id);
   if (ReadWrite) {
-    if (Block->reads_after_atomic.contains(load.src_uav.range_id))
+    if (StoresWithAtomics || Block->reads_after_atomic.contains(load.src_uav.range_id))
       MarkStoreFence(air.CreateAtomicFence(MemFlags::Device, ThreadScope::Device), StoreFence::AfterAtomic);
     air.CreateTextureFence(Tex->Texture, Tex->Handle);
   }
 
   auto [Value, Residency] =
       air.CreateRead(Tex->Texture, Tex->Handle, Address, ArrayIndex, SampleIndex, air.getInt(0), Tex->GlobalCoherent);
-  if (auto Fence = Block->read_fences.find(load.src_uav.range_id); ReadWrite && Fence != Block->read_fences.end())
+  if (ReadWrite && StoresWithAtomics)
+    MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), StoreFence::BeforeWrite);
+  else if (auto Fence = Block->read_fences.find(load.src_uav.range_id); ReadWrite && Fence != Block->read_fences.end())
     MarkStoreFence(air.CreateTextureFence(Tex->Texture, Tex->Handle), Fence->second);
 
   StoreOperand(load.dst, MaskSwizzle(Value, GetMask(load.dst), Tex->Swizzle));
@@ -1624,7 +1628,7 @@ Converter::operator()(const InstStoreUAVTyped &store) {
   if (OOB)
     Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
 
-  if (Block->atomic_stores.contains(store.dst.range_id)) {
+  if (Block->atomic_stores.contains(store.dst.range_id) || res.stores_with_atomics(store.dst.range_id)) {
     air.CreateAtomicStore(Tex->Texture, Tex->Handle, Address, ArrayIndex, Value);
     return;
   }

@@ -1981,6 +1981,7 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_DATA32 {
   uint8_t depth_bias;
   bool multisampled;
   bool no_early_tests;
+  uint64_t atomic_store_mask;
   uint32_t unorm_output_reg_mask;
   /** MTLPixelFormat */
   uint32_t pixel_formats[8];
@@ -2086,6 +2087,7 @@ sm50_compilation_argument32_convert(
       data->depth_bias = src->depth_bias;
       data->multisampled = src->multisampled;
       data->no_early_tests = src->no_early_tests;
+      data->atomic_store_mask = src->atomic_store_mask;
       data->sample_mask = src->sample_mask;
       data->dual_source_blending = src->dual_source_blending;
       memcpy(data->pixel_formats, src->pixel_formats, sizeof(data->pixel_formats));

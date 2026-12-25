@@ -109,6 +109,7 @@ struct ShaderVariantPixel {
   uint8_t depth_bias; // SM50_SHADER_DEPTH_BIAS
   bool multisampled;  // only of a shader that has UAVs
   bool no_early_tests; // only of a shader that forces them
+  uint64_t atomic_store_mask; // the same
   bool operator==(const this_type &rhs) const {
     return sample_mask == rhs.sample_mask &&
            dual_source_blending == rhs.dual_source_blending &&
@@ -116,7 +117,8 @@ struct ShaderVariantPixel {
            unorm_output_reg_mask == rhs.unorm_output_reg_mask &&
            depth_bias == rhs.depth_bias &&
            multisampled == rhs.multisampled &&
-           no_early_tests == rhs.no_early_tests;
+           no_early_tests == rhs.no_early_tests &&
+           atomic_store_mask == rhs.atomic_store_mask;
   }
 };
 

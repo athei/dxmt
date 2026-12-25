@@ -367,6 +367,10 @@ llvm::Error convert_dxbc_pixel_shader(
   air::AirType types(context);
   std::optional<uint32_t> centroid_coverage;
 
+  for (auto &[range_id, uav] : shader_info->uavMap)
+    if (pso_data && range_id < 64 && uav.scaler_type != shader::common::ScalerDataType::Float)
+      resource_map.atomic_store_mask |= pso_data->atomic_store_mask & (1ull << range_id);
+
   {
     SignatureContext sig_ctx(prologue, epilogue, func_signature, resource_map);
     sig_ctx.dual_source_blending = pso_dual_source_blending;
@@ -439,7 +443,7 @@ llvm::Error convert_dxbc_pixel_shader(
     func_signature.CreateFunction(name, context, module, 0, false);
   if (first_sample)
     llvm::air::MarkFirstSample(*function, first_sample->first, first_sample->second);
-  if (early_tests != pShaderInternal->ps_early_fragment_tests)
+  if (early_tests != pShaderInternal->ps_early_fragment_tests || resource_map.atomic_store_mask)
     llvm::air::MarkUnlessWaiting(*function);
 
   auto entry_bb = llvm::BasicBlock::Create(context, "entry", function);
@@ -1523,6 +1527,7 @@ AIRCONV_API int SM50Compile(
     auto unchanged = *pso_data;
     unchanged.next = pArgs;
     unchanged.no_early_tests = false;
+    unchanged.atomic_store_mask = 0;
     return SM50Compile(
       pShader, (SM50_SHADER_COMPILATION_ARGUMENT_DATA *)&unchanged, FunctionName, ppBitcode, ppError
     );

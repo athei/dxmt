@@ -358,6 +358,10 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_DATA {
       texture writes with more than one sample. Only for a pipeline without a
       depth or stencil test that takes no sample away after the shader ran */
   bool no_early_tests;
+  /** the UAV slots to store to with atomics: Metal keeps an atomic store where it
+      drops a texture write. Only for R32Uint and R32Sint views with atomic
+      usage */
+  uint64_t atomic_store_mask;
   uint32_t unorm_output_reg_mask;
   /** MTLPixelFormat */
   uint32_t pixel_formats[8];

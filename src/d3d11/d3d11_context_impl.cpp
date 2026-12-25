@@ -3450,6 +3450,8 @@ public:
     if (should_invalidate_pass) {
       InvalidateCurrentPass();
     }
+    if (NumUAVs != D3D11_KEEP_UNORDERED_ACCESS_VIEWS && LosesEarlyStores())
+      InvalidateRenderPipeline(); // see AtomicStoreMask
   }
 
   void
@@ -5459,6 +5461,26 @@ public:
     Desc.ShaderDepthBias = UseShaderDepthBias(Desc);
     Desc.NoEarlyTests =
         Desc.PixelShader && LosesEarlyStores() && !DepthStencilCanFail() && !TakesSamplesLate(Desc);
+    Desc.AtomicStoreMask = Desc.PixelShader && LosesEarlyStores() && !Desc.NoEarlyTests ? AtomicStoreMask() : 0;
+  }
+
+  /**
+  The textures and typed buffers that the pixel shader can store to with atomics
+  */
+  uint64_t
+  AtomicStoreMask() {
+    uint64_t mask = 0;
+    for (const auto &[slot, entry] : state_.OutputMerger.UAVs) {
+      auto view = entry.View.ptr();
+      auto format = WMTPixelFormatInvalid;
+      if (view->buffer_)
+        format = view->buffer_->pixelFormat(view->view_id_);
+      else if (view->texture_ && (view->texture_->usage() & WMTTextureUsageShaderAtomic))
+        format = view->texture_->pixelFormat(view->view_id_);
+      if (format == WMTPixelFormatR32Uint || format == WMTPixelFormatR32Sint)
+        mask |= 1ull << slot;
+    }
+    return mask & GetManagedShader<PipelineStage::Pixel>()->reflection().UAVTypedStoreMask;
   }
 
   /**
