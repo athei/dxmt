@@ -14,6 +14,7 @@
 #include "../d3d10/d3d10_buffer.hpp"
 #include "../d3d10/d3d10_texture.hpp"
 #include "../d3d10/d3d10_view.hpp"
+#include <atomic>
 #include <memory>
 #include <type_traits>
 #include <cstdio>
@@ -130,6 +131,9 @@ struct D3D11ResourceCommon : ID3D11Resource {
   virtual HRESULT
   CreateSharedHandle(const SECURITY_ATTRIBUTES *Attributes, DWORD Access, const WCHAR *pName, HANDLE *pNTHandle) = 0;
   virtual HRESULT CreateSubresourceSurface(UINT Index, IDXGISurface2 **ppSurface) = 0;
+  /* The application's references to the resource itself. What is only bound to
+     a context has none, and it is negative after a Release too many. */
+  virtual int32_t HeldReferences() = 0;
 
   virtual Rc<StagingResource> staging(UINT Subresource) = 0;
   virtual Rc<DynamicBuffer> dynamicBuffer(UINT *pBufferLength, UINT *pBindFlags) = 0;
@@ -147,6 +151,8 @@ struct D3D11ResourceCommon : ID3D11Resource {
   /* a shared texture without a keyed mutex: only the Flush of the context that
      wrote it orders the work of other devices after the write */
   bool shared_unkeyed_{};
+  /* the views the application has a reference to */
+  std::atomic<uint32_t> held_views_{0};
 
   const Rc<Buffer> &buffer() const {
     return buffer_;
@@ -401,6 +407,10 @@ public:
   virtual HRESULT CreateSubresourceSurface(UINT Index, IDXGISurface2 **ppSurface) override {
     return DXGI_ERROR_INVALID_CALL;
   }
+  int32_t
+  HeldReferences() final {
+    return this->m_refCount;
+  }
 
 protected:
   tag::DESC1 desc;
@@ -490,6 +500,26 @@ public:
     }
     this->resource_ = pResource;
     this->bind_flags_ = this->resource_->bind_flags_;
+  }
+
+  ULONG STDMETHODCALLTYPE
+  AddRef() final {
+    uint32_t ref_count = this->m_refCount++;
+    if (unlikely(!ref_count)) {
+      this->AddRefPrivate();
+      this->resource_->held_views_++;
+    }
+    return ref_count + 1;
+  }
+
+  ULONG STDMETHODCALLTYPE
+  Release() final {
+    uint32_t ref_count = --this->m_refCount;
+    if (unlikely(!ref_count)) {
+      this->resource_->held_views_--;
+      this->ReleasePrivate();
+    }
+    return ref_count;
   }
 
   template <std::size_t n> HRESULT ResolveBase(REFIID riid, void **ppvObject) {

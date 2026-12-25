@@ -440,6 +440,26 @@ public:
     return usage;
   }
 
+  /* A view that the application released and left bound to a context does not count, although ResizeBuffers'
+     documentation says so: ANGLE resizes with one. */
+  bool
+  IsBackBufferHeld() const {
+    auto held = [](const Com<D3D11ResourceCommon, false> &buffer, size_t index) {
+      int32_t references = buffer.ptr() ? buffer->HeldReferences() : 0;
+      uint32_t views = buffer.ptr() ? buffer->held_views_.load() : 0;
+      if (references > 0 || views)
+        WARN("DXGISwapChain: a resize while the application holds back buffer ", index, ": ", references,
+             " references to it, ", views, " views");
+      return references > 0 || views;
+    };
+    if (held(backbuffer_, 0))
+      return true;
+    for (size_t i = 0; i < extra_backbuffers_.size(); i++)
+      if (held(extra_backbuffers_[i], i + 1))
+        return true;
+    return false;
+  }
+
   void
   RotateBackBuffers() {
     // the discard effects leave the contents undefined after Present
@@ -788,6 +808,9 @@ public:
         DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT | DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     if ((desc_.Flags ^ Flags) & PreserveFlags)
       return E_INVALIDARG;
+
+    if (IsBackBufferHeld())
+      return DXGI_ERROR_INVALID_CALL;
 
     if (Format != DXGI_FORMAT_UNKNOWN) {
       if (HRESULT hr = CheckSwapChainFormat(Format, desc_.SwapEffect); FAILED(hr))
