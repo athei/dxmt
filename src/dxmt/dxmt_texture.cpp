@@ -16,6 +16,8 @@
  * Foundation, Inc., 51 Franklin St, Fifth Floor, Boston, MA 02110-1301, USA
  */
 
+#include "airconv_public.h"
+#include <cmath>
 #include "dxmt_texture.hpp"
 #include "dxmt_residency.hpp"
 #include "wsi_platform.hpp"
@@ -324,6 +326,12 @@ TextureViewKey Texture::checkViewUseArray(TextureViewKey key, bool isArray) {
     return createView(new_view_desc);
   }
   return key;
+}
+
+float Texture::minLOD(TextureViewKey view) const {
+  if (min_lod_ > float(view.mip_end - 1))
+    return SM50_MINLOD_CLAMPED_OFF;
+  return std::fmax(min_lod_ - float(view.mip_start), 0.0f);
 }
 
 TextureViewKey Texture::checkViewUseFormat(TextureViewKey key, WMTPixelFormat format) {

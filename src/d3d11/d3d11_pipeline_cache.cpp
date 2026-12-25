@@ -1,5 +1,6 @@
 #include "d3d11_pipeline_cache.hpp"
 #include "airconv_public.h"
+#include <mutex>
 #include "d3d11_device.hpp"
 #include "d3d11_shader.hpp"
 #include "d3d11_pipeline.hpp"
@@ -74,6 +75,15 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
     MTL_SHADER_REFLECTION reflection_;
     MTL_SM50_SHADER_ARGUMENT *arguments_info_buffer;
     std::unordered_map<ShaderVariant, std::unique_ptr<CompiledShader>> variants;
+    std::once_flag clamped_once_;
+    std::unique_ptr<CachedSM50Shader> clamped_;
+    // The shader whose clamped() this is, which owns what both use
+    CachedSM50Shader *const unclamped_ = nullptr;
+
+    CachedSM50Shader(CachedSM50Shader *unclamped)
+        : cache(unclamped->cache), shader(unclamped->shader), sha1_(unclamped->sha1_),
+          reflection_(unclamped->reflection_), arguments_info_buffer(unclamped->arguments_info_buffer),
+          unclamped_(unclamped) {}
 
   public:
     CachedSM50Shader(PipelineCache *cache, sm50_shader_t shader_transferred,
@@ -93,7 +103,7 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
     }
 
     ~CachedSM50Shader() {
-      if (shader) {
+      if (shader && !unclamped_) {
         SM50Destroy(shader);
         if (arguments_info_buffer)
           free(arguments_info_buffer);
@@ -125,12 +135,21 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
       return c.first->second.get();
     }
     virtual const Sha1Digest &sha1() { return sha1_; };
+    virtual Shader *clamped() final {
+      if (unclamped_)
+        return this;
+      std::call_once(clamped_once_, [this] { clamped_.reset(new CachedSM50Shader(this)); });
+      return clamped_.get();
+    }
+    virtual bool is_clamped() final { return unclamped_; }
 
 #ifdef DXMT_DEBUG
     void *bytecode;
     size_t bytecode_length;
 
     virtual void dump() {
+      if (unclamped_)
+        return unclamped_->dump();
       std::fstream dump_out;
       dump_out.open("shader_dump_" + sha1_.string() + ".cso",
                     std::ios::out | std::ios::binary);

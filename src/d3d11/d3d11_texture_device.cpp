@@ -358,7 +358,12 @@ public:
     return S_OK;
   }
 
-  void SetMinLOD(float MinLod) override { min_lod = MinLod; }
+  bool SetMinLOD(float MinLod) override {
+    if (!this->lod_clamp_)
+      return false;
+    min_lod = MinLod;
+    return true;
+  }
 
   float GetMinLOD() override { return min_lod; }
 };

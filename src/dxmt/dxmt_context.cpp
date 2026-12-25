@@ -895,7 +895,8 @@ ArgumentEncodingContext::encodeShaderResources(
           auto viewIdChecked = srv.texture->checkViewUseArray(srv.viewId, arg.Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE_ARRAY);
           encoded_buffer[arg.StructurePtrOffset] =
               access<stage>(srv.texture, viewIdChecked, ResourceAccess::Read | ResourceAccess::Load).gpuResourceID;
-          encoded_buffer[arg.StructurePtrOffset + 1] = TextureMetadata(srv.texture->arrayLength(viewIdChecked), 0);
+          encoded_buffer[arg.StructurePtrOffset + 1] =
+              TextureMetadata(srv.texture->arrayLength(viewIdChecked), srv.texture->minLOD(viewIdChecked));
           makeResident<stage, kind>(srv.texture.ptr(), viewIdChecked);
         } else {
           encoded_buffer[arg.StructurePtrOffset] = 0;

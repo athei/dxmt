@@ -322,7 +322,13 @@ enum SM50_SHADER_METAL_VERSION {
 enum SM50_SHADER_FLAG {
   SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO = 1 << 0,
   SM50_SHADER_FLAG_DEFUSE_FMA = 1 << 1,
+  /** the shader reads textures with a MinLOD clamp in their metadata. Without it
+      loads, gathers and explicit LODs ignore the clamp */
+  SM50_SHADER_FLAG_MINLOD_CLAMP = 1 << 2,
 };
+
+/** The MinLOD clamp in the metadata of a view whose mips are all clamped off, above that of every other view */
+#define SM50_MINLOD_CLAMPED_OFF 16.0f
 
 struct SM50_SHADER_COMMON_DATA {
   void *next;

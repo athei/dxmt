@@ -109,6 +109,7 @@ class AIRBuilderOptions {
 public:
   bool sampleNaNToZero = false;
   bool defuseFma = false;
+  bool minLODClamp = false;
 };
 
 class AIRBuilder {
@@ -119,6 +120,8 @@ public:
       builder(ir_builder),
       debug(debug),
       options(options) {}
+
+  const AIRBuilderOptions &getOptions() const { return options; }
 
   /* Texture Operations */
 

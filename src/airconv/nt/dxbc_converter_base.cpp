@@ -445,6 +445,17 @@ Converter::LoadTexture(const SrcOperandResource &SrcOp) {
 }
 
 llvm::Optional<TextureResourceHandle>
+Converter::LoadClampedTexture(const SrcOperandResource &SrcOp, bool Gather) {
+  auto Tex = LoadTexture(SrcOp);
+  if (Tex && air.getOptions().minLODClamp && Tex->Logical != llvm::air::Texture::texture_buffer) {
+    auto NoTexture = llvm::Constant::getNullValue(Tex->Handle->getType());
+    auto ClampedOff = Gather ? IsClampedOff(air.getInt(0), Tex->Metadata) : IsViewClampedOff(Tex->Metadata);
+    Tex->Handle = ir.CreateSelect(ClampedOff, NoTexture, Tex->Handle);
+  }
+  return Tex;
+}
+
+llvm::Optional<TextureResourceHandle>
 Converter::LoadTexture(const SrcOperandUAV &SrcOp) {
   using namespace llvm::air;
 
@@ -570,6 +581,20 @@ Converter::LoadSampler(const SrcOperandSampler &SrcOp) {
   return llvm::Optional<SamplerHandle>(
       {descriptor->SamplerHandle, descriptor->CubeSamplerHandle, Bias, descriptor->Metadata}
   );
+}
+
+llvm::Value *
+Converter::IsClampedOff(llvm::Value *Mip, llvm::Value *Metadata) {
+  using namespace llvm::air;
+  auto Clamp = DecodeTextureMinLODClamp(Metadata);
+  if (auto Constant = llvm::dyn_cast<llvm::ConstantInt>(Mip); Constant && Constant->isZero())
+    return ir.CreateFCmpOGE(Clamp, air.getFloat(1.0f));
+  return ir.CreateICmpULT(Mip, air.CreateConvertToUnsigned(air.CreateFPUnOp(AIRBuilder::floor, Clamp)));
+}
+
+llvm::Value *
+Converter::IsViewClampedOff(llvm::Value *Metadata) {
+  return ir.CreateFCmpOGE(DecodeTextureMinLODClamp(Metadata), air.getFloat(SM50_MINLOD_CLAMPED_OFF));
 }
 
 llvm::Value *
@@ -1397,7 +1422,7 @@ void
 Converter::operator()(const InstLoad &load) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(load.src_resource);
+  auto Tex = LoadClampedTexture(load.src_resource);
   if (!Tex)
     return;
   llvm::Value *Address = nullptr;
@@ -1461,6 +1486,9 @@ Converter::operator()(const InstLoad &load) {
 
   if (!Offset->isNullValue())
     Address = ir.CreateAdd(Address, Offset);
+
+  if (air.getOptions().minLODClamp && Tex->Logical != Texture::texture_buffer && !SampleIndex)
+    OOB = IsClampedOff(LoadOperand(load.src_address, kMaskComponentW), Tex->Metadata);
 
   if (OOB)
     Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
@@ -1655,7 +1683,7 @@ void
 Converter::operator()(const InstSample &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1726,7 +1754,7 @@ void
 Converter::operator()(const InstSampleLOD &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1780,6 +1808,8 @@ Converter::operator()(const InstSampleLOD &sample) {
   }
 
   llvm::Value *LOD = ir.CreateFAdd(LoadOperand(sample.src_lod, kMaskComponentX), Sampler->Bias);
+  if (air.getOptions().minLODClamp)
+    LOD = air.CreateFPBinOp(AIRBuilder::fmax, DecodeTextureMinLODClamp(Tex->Metadata), LOD);
 
   auto [Value, Residency] =
       air.CreateSample(Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, sample.offsets, sample_level{LOD});
@@ -1791,7 +1821,7 @@ void
 Converter::operator()(const InstSampleBias &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1864,7 +1894,7 @@ void
 Converter::operator()(const InstSampleDerivative &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1955,7 +1985,7 @@ void
 Converter::operator()(const InstSampleCompare &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -2006,7 +2036,7 @@ Converter::operator()(const InstSampleCompare &sample) {
       sample.level_zero     //
           ? air.CreateSampleCmp(
                 Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, Reference, sample.offsets,
-                sample_level{air.getFloat(0)}
+                sample_level{air.getOptions().minLODClamp ? MinLODClamp : air.getFloat(0)}
             )
           : air.CreateSampleCmp(
                 Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, Reference, sample.offsets,
@@ -2020,7 +2050,7 @@ void
 Converter::operator()(const InstGather &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource, true);
   if (!Tex)
     return;
 
@@ -2077,7 +2107,7 @@ void
 Converter::operator()(const InstGatherCompare &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource, true);
   if (!Tex)
     return;
 
@@ -2176,6 +2206,8 @@ Converter::operator()(const InstCalcLOD &lod) {
   auto HasTexture = ir.CreateICmpNE(MipCount, air.getInt(0));
   Unclamped = ir.CreateSelect(HasTexture, Unclamped, air.getFloat(0.0f));
   Clamped = ir.CreateSelect(HasTexture, Clamped, air.getFloat(0.0f));
+  if (air.getOptions().minLODClamp)
+    Clamped = ir.CreateSelect(IsViewClampedOff(Tex->Metadata), air.getFloat(0.0f), Clamped);
 
   StoreOperand(
       lod.dst,

@@ -22,7 +22,11 @@
 DEFINE_COM_INTERFACE("9a6f6549-d4b1-45ea-8794-8503d190d3d1",
                      IMTLMinLODClampable)
     : public IUnknown {
-  virtual void SetMinLOD(float MinLOD) = 0;
+  /**
+  Returns false without effect for a texture that was created without
+  D3D11_RESOURCE_MISC_RESOURCE_CLAMP, as WARP ignores the call
+  */
+  virtual bool SetMinLOD(float MinLOD) = 0;
   virtual float GetMinLOD() = 0;
 };
 
@@ -153,6 +157,11 @@ struct D3D11ResourceCommon : ID3D11Resource {
   bool shared_unkeyed_{};
   /* the views the application has a reference to */
   std::atomic<uint32_t> held_views_{0};
+  /* created with D3D11_RESOURCE_MISC_RESOURCE_CLAMP */
+  bool lod_clamp_{};
+  /* a context has recorded a SetResourceMinLOD above 0. It stays: a deferred
+     context records the call long before it takes effect */
+  std::atomic<bool> lod_clamped_{false};
 
   const Rc<Buffer> &buffer() const {
     return buffer_;
@@ -237,6 +246,9 @@ public:
     this->bind_flags_ = desc.BindFlags;
     this->usage_ = desc.Usage;
     this->cpu_access_flags_ = desc.CPUAccessFlags;
+    this->lod_clamp_ = desc.MiscFlags & D3D11_RESOURCE_MISC_RESOURCE_CLAMP;
+    if (this->lod_clamp_)
+      device->clamps_lod.store(true, std::memory_order_relaxed);
   }
 
   template <std::size_t n> HRESULT ResolveBase(REFIID riid, void **ppvObject) {

@@ -279,6 +279,21 @@ public:
     return info_.mipmap_level_count;
   }
 
+  /**
+  The lowest LOD that a shader samples, counted from the texture's first mip.
+  Only accessed by `dxmt-encode-thread`
+  */
+  void
+  setMinLOD(float min_lod) {
+    min_lod_ = min_lod;
+  }
+
+  /**
+  The same, counted from the view's first mip (D3D11.3 5.8.3), or
+  SM50_MINLOD_CLAMPED_OFF past its last one (D3D11.3 5.8.5)
+  */
+  float minLOD(TextureViewKey view) const;
+
   TextureViewKey fullView;
 
   Rc<TextureAllocation> allocate(Flags<TextureAllocationFlag> flags);
@@ -308,6 +323,7 @@ private:
   WMTTextureInfo info_;
   unsigned bytes_per_image_ = 0;
   unsigned bytes_per_row_ = 0;
+  float min_lod_ = 0.0f;
 
   Rc<TextureAllocation> current_;
   uint32_t version_ = 0;
