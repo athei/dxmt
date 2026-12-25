@@ -12,8 +12,11 @@
 #include "thread.hpp"
 #include "util_string.hpp"
 #include "wsi_monitor.hpp"
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <mutex>
+#include <thread>
 
 namespace dxmt {
 
@@ -284,7 +287,29 @@ public:
 
   HRESULT
   STDMETHODCALLTYPE
-  WaitForVBlank() final { return S_OK; }
+  WaitForVBlank() final {
+    // Wine does not tell when the display refreshes. As in DXVK, the
+    // refreshes are taken to come at the rate of the current mode, counted
+    // from the epoch of the steady clock.
+    wsi::WsiMode mode = {};
+    MONITORINFO info = {sizeof(info)};
+    double rate = 0;
+    // getCurrentDisplayMode logs an error for a display that is gone, which
+    // would be one for each refresh
+    if (::GetMonitorInfoW(monitor_, &info) && wsi::getCurrentDisplayMode(monitor_, &mode) &&
+        mode.refreshRate.denominator)
+      rate = double(mode.refreshRate.numerator) / double(mode.refreshRate.denominator);
+    // 0 and 1 stand for the default of the display (DEVMODE)
+    if (rate <= 1)
+      rate = 60;
+    using clock = std::chrono::steady_clock;
+    const std::chrono::duration<double> period(1.0 / rate);
+    const auto refreshes = std::floor(clock::now().time_since_epoch() / period);
+    const clock::time_point next(std::chrono::duration_cast<clock::duration>((refreshes + 1) * period));
+    while (clock::now() < next)
+      std::this_thread::sleep_until(next);
+    return S_OK;
+  }
 
   HRESULT
   STDMETHODCALLTYPE
