@@ -58,9 +58,11 @@ Rc<Sampler>
 Sampler::createSampler(WMT::Device device, const WMTSamplerInfo &info, float lod_bias) {
   Rc<Sampler> ret = new Sampler();
   ret->info_ = info;
+  // D3D11.3 7.18.11: MinLOD takes precedence over a lower MaxLOD, in Metal the upper clamp does
+  ret->info_.lod_max_clamp = std::max(info.lod_min_clamp, info.lod_max_clamp);
   if (RoundsMipsUp(info)) {
-    ret->info_.lod_min_clamp = RoundClampUp(info.lod_min_clamp);
-    ret->info_.lod_max_clamp = RoundClampUp(info.lod_max_clamp);
+    ret->info_.lod_min_clamp = RoundClampUp(ret->info_.lod_min_clamp);
+    ret->info_.lod_max_clamp = RoundClampUp(ret->info_.lod_max_clamp);
   }
 
   ret->sampler_state = device.newSamplerState(ret->info_);
