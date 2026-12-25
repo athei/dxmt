@@ -14,6 +14,9 @@ struct SamplerDescriptor {
   llvm::Value *SamplerHandle;
   llvm::Value *CubeSamplerHandle;
   llvm::Value *Metadata;
+  /* Without an upper LOD limit, null unless the shader reads textures with a MinLOD clamp */
+  llvm::Value *UnlimitedHandle = nullptr;
+  llvm::Value *UnlimitedCubeHandle = nullptr;
 };
 
 struct TextureDescirptor {

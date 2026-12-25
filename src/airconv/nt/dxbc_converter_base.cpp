@@ -445,6 +445,17 @@ Converter::LoadTexture(const SrcOperandResource &SrcOp) {
 }
 
 llvm::Optional<TextureResourceHandle>
+Converter::LoadClampedTexture(const SrcOperandResource &SrcOp, bool Gather) {
+  auto Tex = LoadTexture(SrcOp);
+  if (Tex && air.getOptions().minLODClamp && Tex->Logical != llvm::air::Texture::texture_buffer) {
+    auto NoTexture = llvm::Constant::getNullValue(Tex->Handle->getType());
+    auto ClampedOff = Gather ? IsClampedOff(air.getInt(0), Tex->Metadata) : IsViewClampedOff(Tex->Metadata);
+    Tex->Handle = ir.CreateSelect(ClampedOff, NoTexture, Tex->Handle);
+  }
+  return Tex;
+}
+
+llvm::Optional<TextureResourceHandle>
 Converter::LoadTexture(const SrcOperandUAV &SrcOp) {
   using namespace llvm::air;
 
@@ -568,8 +579,70 @@ Converter::LoadSampler(const SrcOperandSampler &SrcOp) {
   auto Bias = ir.CreateBitCast(ir.CreateTrunc(descriptor->Metadata, ctx.types._int), ctx.types._float);
 
   return llvm::Optional<SamplerHandle>(
-      {descriptor->SamplerHandle, descriptor->CubeSamplerHandle, Bias, descriptor->Metadata}
+      {descriptor->SamplerHandle, descriptor->CubeSamplerHandle, Bias, descriptor->Metadata,
+       descriptor->UnlimitedHandle, descriptor->UnlimitedCubeHandle}
   );
+}
+
+llvm::Value *
+Converter::IsClampedOff(llvm::Value *Mip, llvm::Value *Metadata) {
+  using namespace llvm::air;
+  auto Clamp = DecodeTextureMinLODClamp(Metadata);
+  if (auto Constant = llvm::dyn_cast<llvm::ConstantInt>(Mip); Constant && Constant->isZero())
+    return ir.CreateFCmpOGE(Clamp, air.getFloat(1.0f));
+  return ir.CreateICmpULT(Mip, air.CreateConvertToUnsigned(air.CreateFPUnOp(AIRBuilder::floor, Clamp)));
+}
+
+llvm::Value *
+Converter::IsViewClampedOff(llvm::Value *Metadata) {
+  return ir.CreateFCmpOGE(DecodeTextureMinLODClamp(Metadata), air.getFloat(SM50_MINLOD_CLAMPED_OFF));
+}
+
+Converter::SamplerLODClamps
+Converter::DecodeSamplerLODClamps(const SamplerHandle &Sampler) {
+  using namespace llvm::air;
+  auto High = ir.CreateTrunc(ir.CreateLShr(Sampler.Metadata, 32uLL), air.getIntTy());
+  auto Decode = [&](llvm::Value *Field) {
+    return ir.CreateFMul(
+        air.CreateConvertToFloat(ir.CreateAnd(Field, (1u << SM50_SAMPLER_LOD_BITS) - 1), Signedness::Unsigned),
+        air.getFloat(1.0f / (1u << SM50_SAMPLER_LOD_FRACTION_BITS))
+    );
+  };
+  auto Min = Decode(High);
+  return {Min, Decode(ir.CreateLShr(High, SM50_SAMPLER_LOD_BITS))};
+}
+
+llvm::Value *
+Converter::LoadSampleMinLODClamp(const TextureResourceHandle &Tex, const SamplerHandle &Sampler) {
+  auto Clamp = DecodeTextureMinLODClamp(Tex.Metadata);
+  if (!air.getOptions().minLODClamp)
+    return Clamp;
+  constexpr unsigned kSteps = 1.0f / SM50_SAMPLER_LOD_STEP;
+  auto High = ir.CreateTrunc(ir.CreateLShr(Sampler.Metadata, 32uLL), air.getIntTy());
+  auto IsNearest = ir.CreateICmpNE(ir.CreateAnd(High, SM50_SAMPLER_NEAREST_MIP), air.getInt(0));
+  auto Steps = air.CreateConvertToUnsigned(ir.CreateFMul(Clamp, air.getFloat(kSteps)));
+  auto IsHalfway = ir.CreateICmpEQ(ir.CreateAnd(Steps, kSteps - 1), air.getInt(kSteps / 2));
+  return ir.CreateSelect(
+      ir.CreateAnd(IsNearest, IsHalfway), ir.CreateFAdd(Clamp, air.getFloat(SM50_SAMPLER_LOD_STEP)), Clamp
+  );
+}
+
+llvm::Value *
+Converter::ReadsClampAlone(llvm::Value *Clamp, const SamplerHandle &Sampler, llvm::Value *&Handle) {
+  using namespace llvm::air;
+  if (!Sampler.UnlimitedHandle)
+    return nullptr;
+  auto [MinLOD, MaxLOD] = DecodeSamplerLODClamps(Sampler);
+  auto ClampAlone = ir.CreateFCmpOGT(Clamp, air.CreateFPBinOp(AIRBuilder::fmax, MinLOD, MaxLOD));
+  auto Unlimited = Handle == Sampler.HandleCube ? Sampler.UnlimitedHandleCube : Sampler.UnlimitedHandle;
+  Handle = ir.CreateSelect(ClampAlone, Unlimited, Handle);
+  return ClampAlone;
+}
+
+llvm::Value *
+Converter::BiasBelowClamp(llvm::Value *ClampAlone, llvm::Value *Bias) {
+  // the lowest bias that Metal takes
+  return ClampAlone ? ir.CreateSelect(ClampAlone, air.getFloat(-16.0f), Bias) : Bias;
 }
 
 llvm::Value *
@@ -586,13 +659,7 @@ Converter::ClampLOD(
 ) {
   using namespace llvm::air;
   auto High = ir.CreateTrunc(ir.CreateLShr(Sampler.Metadata, 32uLL), air.getIntTy());
-  auto Decode = [&](llvm::Value *Field) {
-    return ir.CreateFMul(
-        air.CreateConvertToFloat(ir.CreateAnd(Field, (1u << SM50_SAMPLER_LOD_BITS) - 1), Signedness::Unsigned),
-        air.getFloat(1.0f / (1u << SM50_SAMPLER_LOD_FRACTION_BITS))
-    );
-  };
-  auto MinLOD = Decode(High), MaxLOD = Decode(ir.CreateLShr(High, SM50_SAMPLER_LOD_BITS));
+  auto [MinLOD, MaxLOD] = DecodeSamplerLODClamps(Sampler);
   auto LastMip = air.CreateConvertToFloat(ir.CreateSub(MipCount, air.getInt(1)), Signedness::Unsigned);
   // MinLOD wins over a lower MaxLOD (D3D11.3 7.18.11)
   auto Clamped = air.CreateFPBinOp(AIRBuilder::fmax, MinLOD, air.CreateFPBinOp(AIRBuilder::fmin, MaxLOD, LOD));
@@ -1397,7 +1464,7 @@ void
 Converter::operator()(const InstLoad &load) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(load.src_resource);
+  auto Tex = LoadClampedTexture(load.src_resource);
   if (!Tex)
     return;
   llvm::Value *Address = nullptr;
@@ -1461,6 +1528,9 @@ Converter::operator()(const InstLoad &load) {
 
   if (!Offset->isNullValue())
     Address = ir.CreateAdd(Address, Offset);
+
+  if (air.getOptions().minLODClamp && Tex->Logical != Texture::texture_buffer && !SampleIndex)
+    OOB = IsClampedOff(LoadOperand(load.src_address, kMaskComponentW), Tex->Metadata);
 
   if (OOB)
     Address = ir.CreateSelect(OOB, llvm::ConstantInt::getAllOnesValue(Address->getType()), Address);
@@ -1655,7 +1725,7 @@ void
 Converter::operator()(const InstSample &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1665,7 +1735,7 @@ Converter::operator()(const InstSample &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = DecodeTextureMinLODClamp(Tex->Metadata);
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
   if (sample.min_lod_clamp) {
     auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
     MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
@@ -1714,8 +1784,10 @@ Converter::operator()(const InstSample &sample) {
     return;
   }
 
+  auto Bias = BiasBelowClamp(ReadsClampAlone(MinLODClamp, *Sampler, SamplerHandle), Sampler->Bias);
+
   auto [Value, Residency] = air.CreateSample(
-      Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, sample.offsets, sample_bias{Sampler->Bias},
+      Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, sample.offsets, sample_bias{Bias},
       sample_min_lod_clamp{MinLODClamp}
   );
 
@@ -1726,7 +1798,7 @@ void
 Converter::operator()(const InstSampleLOD &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1780,6 +1852,12 @@ Converter::operator()(const InstSampleLOD &sample) {
   }
 
   llvm::Value *LOD = ir.CreateFAdd(LoadOperand(sample.src_lod, kMaskComponentX), Sampler->Bias);
+  if (air.getOptions().minLODClamp) {
+    auto Clamp = LoadSampleMinLODClamp(*Tex, *Sampler);
+    LOD = air.CreateFPBinOp(AIRBuilder::fmax, Clamp, LOD);
+    if (auto ClampAlone = ReadsClampAlone(Clamp, *Sampler, SamplerHandle))
+      LOD = ir.CreateSelect(ClampAlone, Clamp, LOD);
+  }
 
   auto [Value, Residency] =
       air.CreateSample(Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, sample.offsets, sample_level{LOD});
@@ -1791,7 +1869,7 @@ void
 Converter::operator()(const InstSampleBias &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1801,7 +1879,7 @@ Converter::operator()(const InstSampleBias &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = DecodeTextureMinLODClamp(Tex->Metadata);
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
   if (sample.min_lod_clamp) {
     auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
     MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
@@ -1851,6 +1929,7 @@ Converter::operator()(const InstSampleBias &sample) {
   }
 
   auto Bias = ir.CreateFAdd(Sampler->Bias, LoadOperand(sample.src_bias, kMaskComponentX));
+  Bias = BiasBelowClamp(ReadsClampAlone(MinLODClamp, *Sampler, SamplerHandle), Bias);
 
   auto [Value, Residency] = air.CreateSample(
       Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, sample.offsets, sample_bias{Bias},
@@ -1864,7 +1943,7 @@ void
 Converter::operator()(const InstSampleDerivative &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1874,7 +1953,7 @@ Converter::operator()(const InstSampleDerivative &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = DecodeTextureMinLODClamp(Tex->Metadata);
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
   if (sample.min_lod_clamp) {
     auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
     MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
@@ -1943,9 +2022,16 @@ Converter::operator()(const InstSampleDerivative &sample) {
     return;
   }
 
+  DDX = BiasGradient(DDX, *Sampler);
+  DDY = BiasGradient(DDY, *Sampler);
+  if (auto ClampAlone = ReadsClampAlone(MinLODClamp, *Sampler, SamplerHandle)) {
+    auto NoGradient = llvm::Constant::getNullValue(DDX->getType());
+    DDX = ir.CreateSelect(ClampAlone, NoGradient, DDX);
+    DDY = ir.CreateSelect(ClampAlone, NoGradient, DDY);
+  }
+
   auto [Value, Residency] = air.CreateSampleGrad(
-      Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, BiasGradient(DDX, *Sampler),
-      BiasGradient(DDY, *Sampler), MinLODClamp, sample.offsets
+      Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, DDX, DDY, MinLODClamp, sample.offsets
   );
 
   StoreOperand(sample.dst, MaskSwizzle(Value, GetMask(sample.dst), Tex->Swizzle));
@@ -1955,7 +2041,7 @@ void
 Converter::operator()(const InstSampleCompare &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource);
   if (!Tex)
     return;
 
@@ -1965,7 +2051,7 @@ Converter::operator()(const InstSampleCompare &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = DecodeTextureMinLODClamp(Tex->Metadata);
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
   if (sample.min_lod_clamp) {
     auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
     MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
@@ -2002,15 +2088,17 @@ Converter::operator()(const InstSampleCompare &sample) {
     return;
   }
 
+  auto Bias = BiasBelowClamp(ReadsClampAlone(MinLODClamp, *Sampler, SamplerHandle), Sampler->Bias);
+
   auto [Value, Residency] = //
       sample.level_zero     //
           ? air.CreateSampleCmp(
                 Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, Reference, sample.offsets,
-                sample_level{air.getFloat(0)}
+                sample_level{air.getOptions().minLODClamp ? MinLODClamp : air.getFloat(0)}
             )
           : air.CreateSampleCmp(
                 Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, Reference, sample.offsets,
-                sample_bias{Sampler->Bias}, sample_min_lod_clamp{MinLODClamp}
+                sample_bias{Bias}, sample_min_lod_clamp{MinLODClamp}
             );
 
   StoreOperand(sample.dst, MaskSwizzle(Value, GetMask(sample.dst), Tex->Swizzle));
@@ -2020,7 +2108,7 @@ void
 Converter::operator()(const InstGather &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource, true);
   if (!Tex)
     return;
 
@@ -2077,7 +2165,7 @@ void
 Converter::operator()(const InstGatherCompare &sample) {
   using namespace llvm::air;
 
-  auto Tex = LoadTexture(sample.src_resource);
+  auto Tex = LoadClampedTexture(sample.src_resource, true);
   if (!Tex)
     return;
 
@@ -2176,6 +2264,8 @@ Converter::operator()(const InstCalcLOD &lod) {
   auto HasTexture = ir.CreateICmpNE(MipCount, air.getInt(0));
   Unclamped = ir.CreateSelect(HasTexture, Unclamped, air.getFloat(0.0f));
   Clamped = ir.CreateSelect(HasTexture, Clamped, air.getFloat(0.0f));
+  if (air.getOptions().minLODClamp)
+    Clamped = ir.CreateSelect(IsViewClampedOff(Tex->Metadata), air.getFloat(0.0f), Clamped);
 
   StoreOperand(
       lod.dst,

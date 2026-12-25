@@ -80,6 +80,7 @@ struct SamplerInfo {
   uint32_t arg_index;
   uint32_t arg_cube_index;
   uint32_t arg_metadata_index;
+  uint32_t arg_unlimited_index = ~0u;
 };
 
 struct ThreadgroupBufferInfo {
@@ -485,6 +486,7 @@ size_t estimate_mesh_size(SM50ShaderInternal *pDomainStage, uint32_t max_potenti
 
 std::unique_ptr<BindingMap> setup_binding_table2(
     const ShaderInfo *shader_info, air::FunctionSignatureBuilder &func_signature, llvm::Module &module,
+    SM50_SHADER_FLAG shader_flags,
     uint32_t argbuffer_constant_slot = SM50_BINDING_INDEX_CONSTANT_BUFFER, uint32_t argbuffer_slot = SM50_BINDING_INDEX_ARGUMENT_TABLE
 );
 

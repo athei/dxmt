@@ -906,9 +906,20 @@ public:
   void
   STDMETHODCALLTYPE
   SetResourceMinLOD(ID3D11Resource *pResource, FLOAT MinLOD) override {
-    if (auto expected = com_cast<IMTLMinLODClampable>(pResource)) {
-      expected->SetMinLOD(MinLOD);
+    std::lock_guard<mutex_t> lock(mutex);
+
+    auto clampable = com_cast<IMTLMinLODClampable>(pResource);
+    if (!clampable || !clampable->SetMinLOD(MinLOD))
+      return;
+    if (MinLOD > 0) {
+      static_cast<D3D11ResourceCommon *>(pResource)->lod_clamped_.store(true, std::memory_order_relaxed);
+      device->lod_clamped.store(true, std::memory_order_relaxed);
     }
+    EmitST([texture = GetTexture(pResource), MinLOD](ArgumentEncodingContext &) { texture->setMinLOD(MinLOD); });
+    for (auto &ShaderStage : state_.ShaderStages)
+      for (const auto &[slot, entry] : ShaderStage.SRVs)
+        if (entry.SRV->resource_.ptr() == pResource)
+          ShaderStage.SRVs.set_dirty(slot);
   }
 
   FLOAT
@@ -3896,9 +3907,15 @@ public:
 
     if (reflection->NumArguments && (dirty_sampler || dirty_srv || encode_uav)) {
       auto ArgumentTableQwords = reflection->ArgumentTableQwords;
+      // of any stage: a function can have two, and then reads both tables as one of a clamped stage
+      const bool clamped = clamped_stages_ != 0;
+      if (clamped)
+        ArgumentTableQwords += 2 * std::popcount(reflection->SamplerSlotMask);
       auto offset = PreAllocateArgumentBuffer(ArgumentTableQwords << 3, 32);
       EmitST([=, arg = managed_shader->arguments_info()](ArgumentEncodingContext &enc) {
         enc.encodeShaderResources<stage, kind>(reflection, arg, offset);
+        if (clamped)
+          enc.encodeUnlimitedSamplers<stage>(reflection, offset);
       });
       ShaderStage.Samplers.clear_dirty();
       ShaderStage.SRVs.clear_dirty();
@@ -5382,8 +5399,57 @@ public:
   ManagedShader
   GetManagedShader() {
     auto ptr = state_.ShaderStages[Type].Shader.ptr();
-    return ptr ? ptr->GetManagedShader() : nullptr;
+    if (!ptr)
+      return nullptr;
+    auto shader = ptr->GetManagedShader();
+    return (clamped_stages_ >> uint32_t(Type)) & 1 ? shader->clamped() : shader;
   };
+
+  /**
+  Whether the shader reads a texture that can have a MinLOD clamp. A deferred
+  context cannot know the clamp that the texture has when its list runs.
+  */
+  template <PipelineStage Type>
+  bool
+  ReadsClampedTexture() {
+    auto &ShaderStage = state_.ShaderStages[Type];
+    if (!ShaderStage.Shader)
+      return false;
+    const bool deferred = this->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED;
+    auto &reflection = ShaderStage.Shader->GetManagedShader()->reflection();
+    for (const auto &[slot, entry] : ShaderStage.SRVs) {
+      if (!((slot < 64 ? reflection.SRVSlotMaskLo >> slot : reflection.SRVSlotMaskHi >> (slot - 64)) & 1))
+        continue;
+      auto &resource = entry.SRV->resource_;
+      if (deferred ? resource->lod_clamp_ : resource->lod_clamped_.load(std::memory_order_relaxed))
+        return true;
+    }
+    return false;
+  }
+
+  /**
+  Chooses for each of the stages between Shader and Shader::clamped(). Returns
+  whether the pipeline has to change.
+  */
+  template <PipelineStage... Types>
+  bool
+  UpdateClampedStages() {
+    if (likely(!device->clamps_lod.load(std::memory_order_relaxed)))
+      return false;
+    if (!device->lod_clamped.load(std::memory_order_relaxed) && this->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+      return false;
+    const uint32_t stages = ((1u << uint32_t(Types)) | ...);
+    const uint32_t clamped = (clamped_stages_ & ~stages) | ((uint32_t(ReadsClampedTexture<Types>()) << uint32_t(Types)) | ...);
+    if (std::exchange(clamped_stages_, clamped) == clamped)
+      return false;
+    // the argument tables of Shader::clamped() are longer
+    for (auto &stage : state_.ShaderStages)
+      stage.Samplers.set_dirty();
+    return true;
+  }
+
+  /* a bit per PipelineStage that uses Shader::clamped() */
+  uint32_t clamped_stages_ = 0;
 
   template <bool IndexedDraw>
   SM50_INDEX_BUFFER_FORMAT
@@ -5873,6 +5939,9 @@ public:
       pass_full_ = true;
       InvalidateCurrentPass(true);
     }
+    if (UpdateClampedStages<PipelineStage::Vertex, PipelineStage::Pixel, PipelineStage::Geometry, PipelineStage::Hull,
+                            PipelineStage::Domain>())
+      InvalidateRenderPipeline();
     if (status = FinalizeCurrentRenderPipeline<IndexedDraw>(); status == DrawCallStatus::Invalid) {
       return status;
     }
@@ -6038,6 +6107,8 @@ public:
 
   bool
   PreDispatch() {
+    if (UpdateClampedStages<PipelineStage::Compute>())
+      InvalidateComputePipeline();
     if (!FinalizeCurrentComputePipeline()) {
       return false;
     }

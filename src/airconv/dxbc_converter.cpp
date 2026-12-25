@@ -437,7 +437,7 @@ llvm::Error convert_dxbc_pixel_shader(
                                    shader_info, func_signature, module, D3D10_SB_PIXEL_SHADER, rootsig->bytecode,
                                    rootsig->bytecode_length
                                )
-                             : setup_binding_table2(shader_info, func_signature, module);
+                             : setup_binding_table2(shader_info, func_signature, module, shader_flags);
 
   auto [function, function_metadata] =
     func_signature.CreateFunction(name, context, module, 0, false);
@@ -454,6 +454,7 @@ llvm::Error convert_dxbc_pixel_shader(
       {
           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
+          .minLODClamp = bool(shader_flags & SM50_SHADER_FLAG_MINLOD_CLAMP),
       },
       builder, nulldbg
   );
@@ -560,7 +561,7 @@ llvm::Error convert_dxbc_compute_shader(
                                    shader_info, func_signature, module, D3D11_SB_COMPUTE_SHADER, rootsig->bytecode,
                                    rootsig->bytecode_length
                                )
-                             : setup_binding_table2(shader_info, func_signature, module);
+                             : setup_binding_table2(shader_info, func_signature, module, shader_flags);
   setup_tgsm(shader_info, resource_map, types, module);
 
   auto [function, function_metadata] =
@@ -574,6 +575,7 @@ llvm::Error convert_dxbc_compute_shader(
       {
           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
+          .minLODClamp = bool(shader_flags & SM50_SHADER_FLAG_MINLOD_CLAMP),
       },
       builder, nulldbg
   );
@@ -733,7 +735,7 @@ llvm::Error convert_dxbc_vertex_shader(
                                    shader_info, func_signature, module, D3D10_SB_VERTEX_SHADER, rootsig->bytecode,
                                    rootsig->bytecode_length
                                )
-                             : setup_binding_table2(shader_info, func_signature, module);
+                             : setup_binding_table2(shader_info, func_signature, module, shader_flags);
 
   uint32_t rta_idx_out = ~0u;
   if (gs_passthrough && gs_passthrough->Data.RenderTargetArrayIndexReg != 255) {
@@ -758,6 +760,7 @@ llvm::Error convert_dxbc_vertex_shader(
       {
           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
+          .minLODClamp = bool(shader_flags & SM50_SHADER_FLAG_MINLOD_CLAMP),
       },
       builder, nulldbg
   );

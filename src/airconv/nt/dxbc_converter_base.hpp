@@ -80,6 +80,8 @@ struct SamplerHandle {
   llvm::Value *HandleCube;
   llvm::Value *Bias;
   llvm::Value *Metadata;
+  llvm::Value *UnlimitedHandle;
+  llvm::Value *UnlimitedHandleCube;
 };
 
 struct InterpolantHandle {
@@ -143,6 +145,9 @@ public:
   llvm::Value *ApplySrcModifier(SrcOperandCommon C, llvm::Value *Value, mask_t Mask);
 
   llvm::Optional<TextureResourceHandle> LoadTexture(const SrcOperandResource &SrcOp);
+  /* The same to read from: no texture if the clamp takes off all mips of the view (D3D11.3 5.8.5), or for a gather
+     its first one */
+  llvm::Optional<TextureResourceHandle> LoadClampedTexture(const SrcOperandResource &SrcOp, bool Gather = false);
   llvm::Optional<TextureResourceHandle> LoadTexture(const SrcOperandUAV &SrcOp);
   llvm::Optional<TextureResourceHandle> LoadTexture(const AtomicDstOperandUAV &DstOp);
   llvm::Optional<TextureResourceHandle>
@@ -470,6 +475,25 @@ public:
     return ir.CreateBitCast(ir.CreateTrunc(Metadata, air.getIntTy()), air.getFloatTy());
   }
 
+  /* Whether the texture's clamp takes off the mip that a load names. The mip that holds the clamp stays (D3D11.3 5.8.4) */
+  llvm::Value *IsClampedOff(llvm::Value *Mip, llvm::Value *Metadata);
+  /* Whether it takes off all mips of the view */
+  llvm::Value *IsViewClampedOff(llvm::Value *Metadata);
+  struct SamplerLODClamps {
+    llvm::Value *Min;
+    llvm::Value *Max;
+  };
+  SamplerLODClamps DecodeSamplerLODClamps(const SamplerHandle &Sampler);
+  /* The texture's clamp for a sample. Of two mips equally near, Metal's nearest mip filter takes the lower one and
+     Direct3D's the upper one (D3D11.3 7.18.10), so a clamp halfway between two gets a step more, as those of the sampler
+     have */
+  llvm::Value *LoadSampleMinLODClamp(const TextureResourceHandle &Tex, const SamplerHandle &Sampler);
+  /* Whether a MinLOD clamp is above both clamps of the sampler, so that the sample reads its level alone. Metal
+     applies the sampler's upper limit last, so Handle becomes the sampler without one then. Null if the shader reads
+     no texture with a clamp */
+  llvm::Value *ReadsClampAlone(llvm::Value *Clamp, const SamplerHandle &Sampler, llvm::Value *&Handle);
+  /* The bias of an implicit LOD, which brings the LOD below a clamp that the sample reads alone */
+  llvm::Value *BiasBelowClamp(llvm::Value *ClampAlone, llvm::Value *Bias);
   /* The LOD of a sample before its clamps, of the LOD without the sampler's bias */
   llvm::Value *BiasLOD(llvm::Value *LOD, const SamplerHandle &Sampler);
   /* The clamps of the sampler, and then those of the texture */

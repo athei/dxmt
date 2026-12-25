@@ -243,6 +243,11 @@ public:
   virtual CompiledShader *get_shader(ShaderVariant variant) = 0;
   virtual const Sha1Digest& sha1() = 0;
   virtual void dump() = 0;
+  /**
+  The same shader for textures with a MinLOD clamp, with variants of its own
+   */
+  virtual Shader *clamped() = 0;
+  virtual bool is_clamped() = 0;
 
   virtual WMT::Reference<WMT::DispatchData> find_cached_variant(Sha1Digest &key) = 0;
   virtual void update_cached_variant(Sha1Digest &key, WMT::DispatchData data) = 0;

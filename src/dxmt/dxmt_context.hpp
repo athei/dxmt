@@ -816,6 +816,21 @@ public:
       const MTL_SHADER_REFLECTION *reflection, const MTL_SM50_SHADER_ARGUMENT *arguments,
       uint64_t argument_buffer_offset
   );
+  /* Writes the handles that a shader with SM50_SHADER_FLAG_MINLOD_CLAMP reads behind its other arguments */
+  template <PipelineStage stage>
+  void
+  encodeUnlimitedSamplers(const MTL_SHADER_REFLECTION *reflection, uint64_t argument_buffer_offset) {
+    auto *handles = getMappedArgumentBuffer<uint64_t, stage == PipelineStage::Compute>(argument_buffer_offset) +
+                    reflection->ArgumentTableQwords;
+    for (uint32_t slots = reflection->SamplerSlotMask; slots; slots &= slots - 1) {
+      auto &sampler = sampler_[16 * unsigned(stage) + std::countr_zero(slots)].sampler;
+      auto [handle, cube_handle] = sampler ? sampler->unlimitedHandles(device_)
+                                           : std::pair{dummy_sampler_info_.gpu_resource_id,
+                                                       dummy_sampler_info_.gpu_resource_id};
+      *handles++ = handle;
+      *handles++ = cube_handle;
+    }
+  }
   /* Records that the draws after it write the bound stream output targets.
      Needed once per render encoder and after each change of the targets. */
   void trackStreamOutputTargets();

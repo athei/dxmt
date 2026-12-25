@@ -175,7 +175,7 @@ convert_dxbc_geometry_shader(
                                    shader_info, func_signature, module, D3D10_SB_GEOMETRY_SHADER, rootsig->bytecode,
                                    rootsig->bytecode_length
                                )
-                             : setup_binding_table2(shader_info, func_signature, module);
+                             : setup_binding_table2(shader_info, func_signature, module, shader_flags);
 
   auto gs_output_topology = pShaderInternal->gs_output_topology;
   int32_t max_vertex_out = pShaderInternal->gs_max_vertex_output;
@@ -216,6 +216,7 @@ convert_dxbc_geometry_shader(
       {
           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
+          .minLODClamp = bool(shader_flags & SM50_SHADER_FLAG_MINLOD_CLAMP),
       },
       builder, nulldbg
   );
@@ -659,7 +660,7 @@ convert_dxbc_vertex_for_geometry_shader(
                                    shader_info, func_signature, module, D3D10_SB_VERTEX_SHADER, rootsig->bytecode,
                                    rootsig->bytecode_length
                                )
-                             : setup_binding_table2(shader_info, func_signature, module);
+                             : setup_binding_table2(shader_info, func_signature, module, shader_flags);
 
   uint32_t payload_idx = func_signature.DefineInput(air::InputPayload{.size = 16256});
   // (warp_size, 1, 1)
@@ -729,6 +730,7 @@ convert_dxbc_vertex_for_geometry_shader(
       {
           .sampleNaNToZero = bool(shader_flags & SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO),
           .defuseFma = bool(shader_flags & SM50_SHADER_FLAG_DEFUSE_FMA),
+          .minLODClamp = bool(shader_flags & SM50_SHADER_FLAG_MINLOD_CLAMP),
       },
       builder, nulldbg
   );

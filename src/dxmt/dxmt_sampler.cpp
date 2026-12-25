@@ -3,6 +3,7 @@
 #include "winemetal.h"
 #include <algorithm>
 #include <bit>
+#include <cfloat>
 #include <cmath>
 
 namespace dxmt {
@@ -71,7 +72,8 @@ Sampler::createSampler(WMT::Device device, const WMTSamplerInfo &info, float lod
   }
   ret->sampler_state_handle = ret->info_.gpu_resource_id;
 
-  WMTSamplerInfo cube_sampler_info = ret->info_;
+  auto &cube_sampler_info = ret->cube_info_;
+  cube_sampler_info = ret->info_;
   // it's probably still wrong, but the best result we can get
   if (cube_sampler_info.min_filter == WMTSamplerMinMagFilterLinear &&
       cube_sampler_info.mag_filter == WMTSamplerMinMagFilterLinear) {
@@ -92,5 +94,21 @@ Sampler::createSampler(WMT::Device device, const WMTSamplerInfo &info, float lod
 
   return ret;
 };
+
+std::pair<uint64_t, uint64_t>
+Sampler::unlimitedHandles(WMT::Device device) {
+  if (info_.lod_max_clamp >= SM50_MINLOD_CLAMPED_OFF)
+    return {sampler_state_handle, sampler_state_cube_handle};
+  if (!unlimited_) {
+    auto create = [&](WMTSamplerInfo info, WMT::Reference<WMT::SamplerState> &sampler, uint64_t handle) {
+      info.lod_max_clamp = FLT_MAX;
+      sampler = device.newSamplerState(info);
+      return sampler ? info.gpu_resource_id : handle;
+    };
+    unlimited_handles_.first = create(info_, unlimited_, sampler_state_handle);
+    unlimited_handles_.second = create(cube_info_, unlimited_cube_, sampler_state_cube_handle);
+  }
+  return unlimited_handles_;
+}
 
 } // namespace dxmt

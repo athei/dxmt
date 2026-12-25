@@ -41,7 +41,11 @@ public:
     auto Sampler = GetArgument(Builder, BindingTableIndex, Iter->second.arg_index);
     auto CubeSampler = GetArgument(Builder, BindingTableIndex, Iter->second.arg_cube_index);
     auto Metadata = GetArgument(Builder, BindingTableIndex, Iter->second.arg_metadata_index);
-    return SamplerDescriptor{Sampler, CubeSampler, Metadata};
+    if (Iter->second.arg_unlimited_index == ~0u)
+      return SamplerDescriptor{Sampler, CubeSampler, Metadata};
+    auto Unlimited = GetArgument(Builder, BindingTableIndex, Iter->second.arg_unlimited_index);
+    auto UnlimitedCube = GetArgument(Builder, BindingTableIndex, Iter->second.arg_unlimited_index + 1);
+    return SamplerDescriptor{Sampler, CubeSampler, Metadata, Unlimited, UnlimitedCube};
   }
 
   virtual llvm::Optional<TextureDescirptor>
@@ -142,12 +146,23 @@ public:
 std::unique_ptr<BindingMap>
 setup_binding_table2(
     const ShaderInfo *shader_info, air::FunctionSignatureBuilder &func_signature, llvm::Module &module,
-    uint32_t argbuffer_constant_slot, uint32_t argbuffer_slot
+    SM50_SHADER_FLAG shader_flags, uint32_t argbuffer_constant_slot, uint32_t argbuffer_slot
 ) {
   auto binding_map = std::make_unique<SM50BindingMap>();
+  binding_map->Samplers = shader_info->samplerMap;
 
   if (!shader_info->binding_table.Empty()) {
-    auto [type, metadata] = shader_info->binding_table.Build(module.getContext(), module.getDataLayout());
+    auto binding_table = shader_info->binding_table;
+    if (shader_flags & SM50_SHADER_FLAG_MINLOD_CLAMP) {
+      // behind the ids of GetArgumentIndex
+      uint32_t location_index = GetArgumentIndex(SM50BindingType::UAV, 64);
+      for (auto &[range_id, sampler] : binding_map->Samplers) {
+        sampler.arg_unlimited_index =
+            binding_table.DefineSampler("unlimited_s" + std::to_string(range_id), location_index++);
+        binding_table.DefineSampler("unlimited_cube_s" + std::to_string(range_id), location_index++);
+      }
+    }
+    auto [type, metadata] = binding_table.Build(module.getContext(), module.getDataLayout());
     std::string arg_name = "binding_table";
     if (argbuffer_slot != SM50_BINDING_INDEX_ARGUMENT_TABLE)
       arg_name += std::to_string(argbuffer_slot);
@@ -178,7 +193,6 @@ setup_binding_table2(
   }
 
   binding_map->ConstantBuffers = shader_info->cbufferMap;
-  binding_map->Samplers = shader_info->samplerMap;
   binding_map->SRVs = shader_info->srvMap;
   binding_map->UAVs = shader_info->uavMap;
 
