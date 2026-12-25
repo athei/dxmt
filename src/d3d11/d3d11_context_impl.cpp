@@ -3868,7 +3868,9 @@ public:
     bool dirty_sampler = ShaderStage.Samplers.any_dirty_masked(reflection->SamplerSlotMask);
     bool dirty_srv = ShaderStage.SRVs.any_dirty_masked(reflection->SRVSlotMaskHi, reflection->SRVSlotMaskLo);
     bool uav_bound = UAVBindingSet.any_bound_masked(reflection->UAVSlotMask);
-    if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !uav_bound)
+    // A bound one in each draw, for the hazards. One without a view needs its null address in the table
+    bool encode_uav = uav_bound || UAVBindingSet.any_dirty_masked(reflection->UAVSlotMask);
+    if (!dirty_cbuffer && !dirty_sampler && !dirty_srv && !encode_uav)
       return;
 
     if (uav_bound && device->shares_unkeyed.load(std::memory_order_relaxed)) {
@@ -3885,7 +3887,7 @@ public:
       ShaderStage.ConstantBuffers.clear_dirty();
     }
 
-    if (reflection->NumArguments && (dirty_sampler || dirty_srv || uav_bound)) {
+    if (reflection->NumArguments && (dirty_sampler || dirty_srv || encode_uav)) {
       auto ArgumentTableQwords = reflection->ArgumentTableQwords;
       auto offset = PreAllocateArgumentBuffer(ArgumentTableQwords << 3, 32);
       EmitST([=, arg = managed_shader->arguments_info()](ArgumentEncodingContext &enc) {
@@ -3893,9 +3895,6 @@ public:
       });
       ShaderStage.Samplers.clear_dirty();
       ShaderStage.SRVs.clear_dirty();
-      if (stage == PipelineStage::Pixel || stage == PipelineStage::Compute) {
-        UAVBindingSet.clear_dirty();
-      }
     }
   }
 
@@ -5584,6 +5583,7 @@ public:
 
     if (previous_render_pipeline_state != CommandBufferState::TessellationRenderPipelineReady) {
       state_.InputAssembler.VertexBuffers.set_dirty();
+      state_.OutputMerger.UAVs.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].ConstantBuffers.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].SRVs.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].Samplers.set_dirty();
@@ -5644,6 +5644,7 @@ public:
 
     if (previous_render_pipeline_state != CommandBufferState::GeometryRenderPipelineReady) {
       state_.InputAssembler.VertexBuffers.set_dirty();
+      state_.OutputMerger.UAVs.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].ConstantBuffers.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].SRVs.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].Samplers.set_dirty();
@@ -5710,6 +5711,7 @@ public:
 
     if (previous_render_pipeline_state != CommandBufferState::RenderPipelineReady) {
       state_.InputAssembler.VertexBuffers.set_dirty();
+      state_.OutputMerger.UAVs.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].ConstantBuffers.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].SRVs.set_dirty();
       state_.ShaderStages[PipelineStage::Vertex].Samplers.set_dirty();
@@ -5919,6 +5921,7 @@ public:
       UploadShaderStageResourceBinding<PipelineStage::Vertex, PipelineKind::Ordinary>();
       UploadShaderStageResourceBinding<PipelineStage::Pixel, PipelineKind::Ordinary>();
     }
+    state_.OutputMerger.UAVs.clear_dirty(); // the stages share them
     return status;
   }
 
@@ -5968,6 +5971,7 @@ public:
       return false;
     }
     UploadShaderStageResourceBinding<PipelineStage::Compute, PipelineKind::Ordinary>();
+    state_.ComputeStageUAV.UAVs.clear_dirty();
     return true;
   }
 
