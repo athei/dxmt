@@ -11,6 +11,7 @@
 #include "wsi_window.hpp"
 #include "Metal.hpp"
 #include "thread.hpp"
+#include <algorithm>
 #include <mutex>
 #include <vector>
 
@@ -63,6 +64,7 @@ struct AssociatedSwapChain {
   IDXGISwapChain *swapchain;
   const void *factory;
   DWORD thread_id;
+  bool flip;
 };
 
 struct MessageHook {
@@ -176,12 +178,16 @@ GetAltEnterHook() {
 }
 
 void
-RegisterSwapChainWindow(HWND hWnd, IDXGISwapChain *pSwapChain, const void *pFactory) {
+RegisterSwapChainWindow(HWND hWnd, IDXGISwapChain *pSwapChain, const void *pFactory, bool Flip) {
   auto &table = GetWindowAssociationTable();
   std::lock_guard<dxmt::mutex> lock(table.mutex);
 
+  if (Flip && std::any_of(table.swapchains.begin(), table.swapchains.end(),
+                          [hWnd](const AssociatedSwapChain &other) { return other.window == hWnd && other.flip; }))
+    WARN("DXGIFactory: A second flip swap chain on a window, which Windows refuses with E_ACCESSDENIED");
+
   DWORD thread_id = GetWindowThreadProcessId(hWnd, nullptr);
-  table.swapchains.push_back({hWnd, pSwapChain, pFactory, thread_id});
+  table.swapchains.push_back({hWnd, pSwapChain, pFactory, thread_id, Flip});
 
   MessageHook *hook = nullptr;
   for (auto &entry : table.hooks) {
@@ -444,7 +450,9 @@ public:
                                               ppSwapChain);
 
     if (SUCCEEDED(hr) && *ppSwapChain)
-      RegisterSwapChainWindow(hWnd, *ppSwapChain, this);
+      RegisterSwapChainWindow(hWnd, *ppSwapChain, this,
+                              desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL ||
+                                  desc.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD);
     return hr;
   }
 
