@@ -1,4 +1,7 @@
 #import <Foundation/Foundation.h>
+#include <sys/file.h>
+#include <sys/time.h>
+#include <unistd.h>
 #include "sqlite3.h"
 #include "airconv_salt.h"
 #define WINEMETAL_API
@@ -236,6 +239,23 @@ _CacheWriter_set(void *obj) {
 extern void MTLSetShaderCachePath(NSString* path);
 extern NSString* MTLGetShaderCachePath();
 
+/* Mullion's D3D12 empties the Metal caches of programs that are not running
+   once all of them are past a limit. This lock, held for as long as the process
+   lives, says that this one is, and its time when it was started last. Mullion
+   holds it for moments only, and a program starts without it rather than wait
+   for one that is stuck. */
+static void
+hold_cache_folder(NSString *cache) {
+  int lock = open([cache stringByAppendingPathComponent:@"dxmt.lock"].fileSystemRepresentation,
+                  O_RDWR | O_CREAT | O_CLOEXEC, 0666);
+  if (lock < 0)
+    return;
+  futimes(lock, NULL);
+  for (int tries = 0; tries < 100 && flock(lock, LOCK_SH | LOCK_NB) &&
+                      (errno == EWOULDBLOCK || errno == EINTR); tries++)
+    usleep(10000);
+}
+
 int
 _WMTSetMetalShaderCachePath(void *obj) {
   struct unixcall_setmetalcachepath *params = obj;
@@ -243,6 +263,13 @@ _WMTSetMetalShaderCachePath(void *obj) {
   NSString *resolved_path = resolve_cache_dir(path, false);
   MTLSetShaderCachePath(resolved_path);
   params->ret_success = [MTLGetShaderCachePath() isEqualToString:resolved_path];
+  /* dxgi.dll can be loaded more than once, the lock is held from the first
+     time on */
+  static dispatch_once_t held;
+  if (params->ret_success)
+    dispatch_once(&held, ^{
+      hold_cache_folder(resolved_path);
+    });
   [path release];
   return 0;
 }
