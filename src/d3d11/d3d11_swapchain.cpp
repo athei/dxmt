@@ -1311,9 +1311,8 @@ public:
   };
 
   HRESULT STDMETHODCALLTYPE SetMaximumFrameLatency(UINT max_latency) override {
-    if (max_latency == 0 || max_latency > DXGI_MAX_SWAP_CHAIN_BUFFERS) {
-      return E_INVALIDARG;
-    }
+    if (!frame_latency_fence_ || max_latency == 0 || max_latency > DXGI_MAX_SWAP_CHAIN_BUFFERS)
+      return DXGI_ERROR_INVALID_CALL;
     if (max_latency > frame_latency) {
       ReleaseSemaphore(present_semaphore_, max_latency - frame_latency,
                        nullptr);
@@ -1324,6 +1323,8 @@ public:
   };
 
   HRESULT STDMETHODCALLTYPE GetMaximumFrameLatency(UINT *max_latency) override {
+    if (!frame_latency_fence_)
+      return DXGI_ERROR_INVALID_CALL;
     if (max_latency) {
       *max_latency = frame_latency;
     }
@@ -1490,6 +1491,14 @@ CreateSwapChain(
   }
   if (HRESULT hr = CheckSwapChainFormat(pDesc->Format, pDesc->SwapEffect); FAILED(hr))
     return hr;
+  if (!IsFlipEffect(pDesc->SwapEffect)) {
+    if (pDesc->Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
+      WARN("CreateSwapChain: FRAME_LATENCY_WAITABLE_OBJECT needs a flip swap effect");
+      return DXGI_ERROR_INVALID_CALL;
+    }
+    if (pDesc->Flags & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING)
+      WARN("CreateSwapChain: ALLOW_TEARING without a flip swap effect");
+  }
 
   if (!wsi::isWindow(hWnd)) {
     WARN("CreateSwapChain: invalid window ", hWnd);
