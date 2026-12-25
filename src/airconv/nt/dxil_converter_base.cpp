@@ -2921,12 +2921,14 @@ Converter::EmitEval(const CallInst &Call, uint32_t OpId) {
   if (Lane > 3)
     return unsupported("dxil: eval component out of range");
 
-  auto iter = ctx.resource.interpolant_map.find(Reg);
-  if (iter == ctx.resource.interpolant_map.end())
+  auto &Inputs = ctx.resource.interpolant_map[Reg];
+  auto Input = llvm::find_if(Inputs, [=](auto &Input) { return Input.mask & (1u << Lane); });
+  if (Input == Inputs.end())
     return unsupported("dxil: no eval interpolant");
 
   if (Type->isFloatTy() || Type->isHalfTy()) {
-    auto &[ArgIndex, Perspective] = iter->second;
+    auto ArgIndex = Input->arg_index;
+    auto Perspective = Input->perspective;
 
     if (OpId == kOpEvalSampleIndex) {
       auto SampleIndex = Get(Call.getArgOperand(4));

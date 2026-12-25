@@ -152,6 +152,7 @@ struct phase_temp {
 struct interpolant_descriptor {
   uint32_t arg_index;
   bool perspective;
+  uint32_t mask;
 };
 
 struct io_binding_map {
@@ -159,7 +160,8 @@ struct io_binding_map {
   llvm::Value *icb_float = nullptr;
   std::unordered_map<uint32_t, std::pair<uint32_t, llvm::GlobalVariable *>>
     tgsm_map{};
-  std::unordered_map<uint32_t, interpolant_descriptor> interpolant_map{};
+  /* the inputs of each register that the shader evaluates, more than one if they are packed */
+  std::unordered_map<uint32_t, std::vector<interpolant_descriptor>> interpolant_map{};
 
   register_file input{};
   register_file output{};

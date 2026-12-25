@@ -459,11 +459,13 @@ initialize_pixel_signature(dxmt::dxbc::SM50ShaderInternal *shader) {
               }
           );
           if (pull_mode) {
-            ctx.resource.interpolant_map[reg] = interpolant_descriptor{
-                arg, (interpolation == air::Interpolation::sample_perspective ||
-                      interpolation == air::Interpolation::center_perspective ||
-                      interpolation == air::Interpolation::centroid_perspective)
-            };
+            ctx.resource.interpolant_map[reg].push_back(interpolant_descriptor{
+                arg,
+                (interpolation == air::Interpolation::sample_perspective ||
+                 interpolation == air::Interpolation::center_perspective ||
+                 interpolation == air::Interpolation::centroid_perspective),
+                mask
+            });
             uint32_t sampleidx_at = ~0u;
             switch (interpolation) {
             case Interpolation::sample_perspective:

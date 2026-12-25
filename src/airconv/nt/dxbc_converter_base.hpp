@@ -189,7 +189,11 @@ public:
 
   llvm::Value *LoadAtomicOpAddress(const AtomicBufferResourceHandle &Handle, const SrcOperand &Address);
 
-  llvm::Optional<InterpolantHandle> LoadInterpolant(uint32_t Index);
+  /* Stores the components of a register that an instruction reads, each from the input that has it */
+  void EvaluateInput(
+      const DstOperand &DstOp, uint32_t Register, Swizzle Swizzle,
+      llvm::function_ref<llvm::Value *(const InterpolantHandle &)> Evaluate
+  );
 
   /* Store Operands */
 

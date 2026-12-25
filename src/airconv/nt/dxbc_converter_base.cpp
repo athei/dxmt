@@ -2708,50 +2708,59 @@ Converter::operator()(const InstAtomicImmDecrement &atomic) {
   StoreOperand(atomic.dst, ir.CreateSub(Value, ir.getInt32(1)));
 }
 
-llvm::Optional<InterpolantHandle>
-Converter::LoadInterpolant(uint32_t Index) {
-  if (!res.interpolant_map.contains(Index))
-    return {};
+void
+Converter::EvaluateInput(
+    const DstOperand &DstOp, uint32_t Register, Swizzle Swizzle,
+    llvm::function_ref<llvm::Value *(const InterpolantHandle &)> Evaluate
+) {
+  auto Inputs = res.interpolant_map.find(Register);
+  if (Inputs == res.interpolant_map.end())
+    return;
 
-  auto interpolant = res.interpolant_map[Index];
-  auto h = ctx.function->getArg(interpolant.arg_index);
+  auto Mask = GetMask(DstOp);
+  const uint32_t Selected[] = {Swizzle.x, Swizzle.y, Swizzle.z, Swizzle.w};
+  mask_t Read = 0;
+  for (unsigned i = 0; i < 4; i++)
+    if (Mask & (1u << i))
+      Read |= 1u << Selected[i];
 
-  return llvm::Optional<InterpolantHandle>({h, interpolant.perspective});
+  llvm::Value *Result = llvm::ConstantAggregateZero::get(air.getFloatTy(4));
+  for (auto &Input : Inputs->second) {
+    if (!(Input.mask & Read))
+      continue;
+    auto Value = Evaluate({ctx.function->getArg(Input.arg_index), Input.perspective});
+    int Merged[4];
+    for (int i = 0; i < 4; i++)
+      Merged[i] = Input.mask & (1u << i) ? i + 4 : i;
+    Result = ir.CreateShuffleVector(Result, Value, Merged);
+  }
+  StoreOperand(DstOp, MaskSwizzle(Result, Mask, Swizzle));
 }
 
 void
 Converter::operator()(const InstInterpolateCentroid &eval) {
-  auto Itp = LoadInterpolant(eval.regid);
-  if (!Itp)
-    return;
-
-  auto Value = air.CreateInterpolateAtCentroid(Itp->Handle, Itp->Perspective);
-  StoreOperand(eval.dst, MaskSwizzle(Value, GetMask(eval.dst), eval.read_swizzle));
+  EvaluateInput(eval.dst, eval.regid, eval.read_swizzle, [&](auto &Input) {
+    return air.CreateInterpolateAtCentroid(Input.Handle, Input.Perspective);
+  });
 }
 
 void
 Converter::operator()(const InstInterpolateSample &eval) {
-  auto Itp = LoadInterpolant(eval.regid);
-  if (!Itp)
-    return;
-
-  auto Value =
-      air.CreateInterpolateAtSample(Itp->Handle, LoadOperand(eval.sample_index, kMaskComponentX), Itp->Perspective);
-  StoreOperand(eval.dst, MaskSwizzle(Value, GetMask(eval.dst), eval.read_swizzle));
+  auto Index = LoadOperand(eval.sample_index, kMaskComponentX);
+  EvaluateInput(eval.dst, eval.regid, eval.read_swizzle, [&](auto &Input) {
+    return air.CreateInterpolateAtSample(Input.Handle, Index, Input.Perspective);
+  });
 }
 
 void
 Converter::operator()(const InstInterpolateOffset &eval) {
-  auto Itp = LoadInterpolant(eval.regid);
-  if (!Itp)
-    return;
-
   auto Offset = LoadOperand(eval.offset, kMaskVecXY);
   // truncated = (offset.xy + 8) & 0b1111
   auto Truncated = ir.CreateAnd(ir.CreateAdd(Offset, air.getInt2(8, 8)), air.getInt2(0b1111, 0b1111));
   auto OffsetFloat = ir.CreateFMul(air.CreateConvertToFloat(Truncated), air.getFloat2(1.0f / 16.0f, 1.0f / 16.0f));
-  auto Value = air.CreateInterpolateAtOffset(Itp->Handle, OffsetFloat, Itp->Perspective);
-  StoreOperand(eval.dst, MaskSwizzle(Value, GetMask(eval.dst), eval.read_swizzle));
+  EvaluateInput(eval.dst, eval.regid, eval.read_swizzle, [&](auto &Input) {
+    return air.CreateInterpolateAtOffset(Input.Handle, OffsetFloat, Input.Perspective);
+  });
 }
 
 void
