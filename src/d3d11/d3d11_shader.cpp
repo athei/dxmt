@@ -190,6 +190,8 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
     h.update(uint32_t(2));
   if (variant.atomic_store_mask)
     h.update(variant.atomic_store_mask);
+  if (variant.raster_sample_count)
+    h.update(variant.raster_sample_count);
   auto variant_digest = h.final();
   std::string func_name = "ps_" + shader->sha1().string().substr(0, 8) + "_" + variant_digest.string();
 
@@ -203,6 +205,7 @@ CreateVariantShader(MTLD3D11Device *pDevice, ManagedShader shader,
     data.depth_bias = variant.depth_bias;
     data.multisampled = variant.multisampled;
     data.no_early_tests = variant.no_early_tests;
+    data.raster_sample_count = variant.raster_sample_count;
     data.atomic_store_mask = variant.atomic_store_mask;
     data.unorm_output_reg_mask = variant.unorm_output_reg_mask;
     memset(data.pixel_formats, 0, sizeof(data.pixel_formats));

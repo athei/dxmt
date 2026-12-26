@@ -260,6 +260,9 @@ public:
 
   Value *CreateGetNumSamples();
 
+  /* Where a sample is from the pixel's center, in pixels. dxmt::linkSamplePos has the function that it calls */
+  Value *CreateSamplePosition(Value *SampleCount, Value *SampleIndex);
+
   Value *CreateDerivative(Value *Val, bool YAxis);
 
   CallInst *CreateDiscard();
@@ -334,6 +337,10 @@ public:
      Metal's */
   Value *CentroidCoverage = nullptr;
   uint32_t CentroidMask = 0;
+  /* The samples that the coverage is of, or 0 for those of the pipeline */
+  uint32_t CentroidSampleCount = 0;
+
+  Value *CreateCentroidSampleCount();
 
   /* Whether the centroid is the pixel's center, and the sample it is at otherwise */
   std::pair<Value *, Value *> CreateCentroidSample();

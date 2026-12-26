@@ -464,6 +464,7 @@ llvm::Error convert_dxbc_pixel_shader(
   if (centroid_coverage) {
     air.CentroidCoverage = function->getArg(*centroid_coverage);
     air.CentroidMask = pso_sample_mask;
+    air.CentroidSampleCount = pso_data ? pso_data->raster_sample_count : 0;
   }
 
   setup_metal_version(module, metal_version);
@@ -1453,6 +1454,7 @@ AIRCONV_API int SM50Initialize(
       pRefl->PixelShader.HasDepthOutput = sm50_shader->ps_has_depth_output;
       pRefl->PixelShader.EarlyFragmentTests = sm50_shader->ps_early_fragment_tests;
       pRefl->PixelShader.HasDiscard = sm50_shader->ps_has_discard;
+      pRefl->PixelShader.HasCentroidPosition = sm50_shader->ps_has_centroid_position;
     }
     pRefl->NumOutputElement = sm50_shader->max_output_register;
     pRefl->ArgumentTableQwords = binding_table.Size();

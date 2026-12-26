@@ -110,6 +110,7 @@ struct ShaderVariantPixel {
   bool multisampled;  // only of a shader that has UAVs
   bool no_early_tests; // only of a shader that forces them
   uint64_t atomic_store_mask; // the same
+  uint8_t raster_sample_count; // only if the pipeline has fewer samples
   bool operator==(const this_type &rhs) const {
     return sample_mask == rhs.sample_mask &&
            dual_source_blending == rhs.dual_source_blending &&
@@ -118,7 +119,8 @@ struct ShaderVariantPixel {
            depth_bias == rhs.depth_bias &&
            multisampled == rhs.multisampled &&
            no_early_tests == rhs.no_early_tests &&
-           atomic_store_mask == rhs.atomic_store_mask;
+           atomic_store_mask == rhs.atomic_store_mask &&
+           raster_sample_count == rhs.raster_sample_count;
   }
 };
 

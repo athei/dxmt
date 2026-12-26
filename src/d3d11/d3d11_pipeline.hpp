@@ -22,6 +22,8 @@ struct MTL_GRAPHICS_PIPELINE_DESC {
   WMTPrimitiveTopologyClass TopologyClass;
   bool RasterizationEnabled;
   uint8_t SampleCount;
+  /* The samples that the pass rasterizes if they are more than the pipeline's, or else 0 */
+  uint8_t RasterSampleCount;
   bool GSStripTopology;
   SM50_INDEX_BUFFER_FORMAT IndexBufferFormat;
   uint32_t SampleMask;
@@ -78,6 +80,7 @@ template <> struct hash<MTL_GRAPHICS_PIPELINE_DESC> {
     state.add((size_t)v.SampleMask);
     state.add((size_t)v.GSPassthrough);
     state.add((size_t)v.SampleCount);
+    state.add((size_t)v.RasterSampleCount);
     state.add((size_t)v.ShaderDepthBias);
     state.add((size_t)v.NoEarlyTests);
     state.add((size_t)v.AtomicStoreMask);
@@ -149,6 +152,7 @@ template <> struct equal_to<MTL_GRAPHICS_PIPELINE_DESC> {
            (x.RasterizationEnabled == y.RasterizationEnabled) &&
            (x.GSStripTopology == y.GSStripTopology) &&
            (x.SampleCount == y.SampleCount) &&
+           (x.RasterSampleCount == y.RasterSampleCount) &&
            (x.IndexBufferFormat == y.IndexBufferFormat) &&
            (x.SampleMask == y.SampleMask) &&
            (x.GSPassthrough == y.GSPassthrough) &&

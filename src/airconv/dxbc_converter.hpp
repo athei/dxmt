@@ -295,7 +295,7 @@ struct SignatureContext {
   uint32_t pull_mode_reg_mask;
   uint32_t unorm_output_reg_mask;
   uint32_t pso_sample_mask;
-  // a handler has declared an input that is interpolated at the centroid in the shader
+  // a handler has declared an input that the shader itself takes to the centroid
   bool pulls_centroid;
   // it is considered optional (as a hint)
   air::MTLPixelFormat pixel_formats[8];
@@ -448,6 +448,7 @@ public:
   uint32_t ps_has_depth_output = 0;
   uint32_t ps_early_fragment_tests = 0;
   uint32_t ps_has_discard = 0;
+  uint32_t ps_has_centroid_position = 0;
 
   BasicBlock *entry() const {
     return bbs.front().get();

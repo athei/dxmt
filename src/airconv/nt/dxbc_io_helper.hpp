@@ -48,6 +48,9 @@ public:
       uint32_t FromFunctionArgumentIndex, uint32_t ToRegister, uint32_t Mask, bool InvertWComponent = false
   );
 
+  /* The position at the centroid, from the position input at the center. Inverts the w component */
+  llvm::Error InitializeCentroidPosition(uint32_t FromFunctionArgumentIndex, uint32_t ToRegister, uint32_t Mask);
+
   llvm::Error InitializeInterpolatedInput(
       uint32_t FromFunctionArgumentIndex, uint32_t ToRegister, uint32_t Mask,
       air::Interpolation Interpolation, uint32_t AtSampleIndex

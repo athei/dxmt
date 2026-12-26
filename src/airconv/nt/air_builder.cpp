@@ -1174,6 +1174,22 @@ AIRBuilder::CreateGetNumSamples() {
 }
 
 Value *
+AIRBuilder::CreateSamplePosition(Value *SampleCount, Value *SampleIndex) {
+  auto &Context = getContext();
+  auto Attrs = AttributeList::get(
+      Context, {{~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
+                {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)},
+                {~0U, Attribute::get(Context, Attribute::AttrKind::ReadNone)}}
+  );
+
+  auto Fn = getModule()->getOrInsertFunction(
+      "dxmt.sample_pos.i32", FunctionType::get(getFloatTy(2), {getIntTy(), getIntTy()}, false), Attrs
+  );
+
+  return builder.CreateCall(Fn, {SampleCount, SampleIndex});
+}
+
+Value *
 AIRBuilder::CreateDerivative(Value *Val, bool YAxis) {
   if (!Val->getType()->getScalarType()->isFloatingPointTy()) {
     debug << "invalid operation: derivative on non-fp type.\n";
@@ -1748,11 +1764,16 @@ AIRBuilder::CreateInterpolateAtCenter(Value *Interpoant, bool Perspective) {
   return builder.CreateCall(Fn, {Interpoant});
 }
 
+Value *
+AIRBuilder::CreateCentroidSampleCount() {
+  return CentroidSampleCount ? getInt(CentroidSampleCount) : CreateGetNumSamples();
+}
+
 std::pair<Value *, Value *>
 AIRBuilder::CreateCentroidSample() {
   // As WARP: the center if all samples are left after the mask, or else the first one left. Without one, in a helper for
   // example, the pixel counts as covered. D3D11.3 3.5.5 does not say that the mask applies to a pixel covered whole.
-  auto All = builder.CreateSub(builder.CreateShl(getInt(1), CreateGetNumSamples()), getInt(1));
+  auto All = builder.CreateSub(builder.CreateShl(getInt(1), CreateCentroidSampleCount()), getInt(1));
   auto OrElse = [&](Value *Samples, Value *Other) {
     return builder.CreateSelect(builder.CreateICmpNE(Samples, getInt(0)), Samples, Other);
   };

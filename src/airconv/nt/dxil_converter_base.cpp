@@ -764,24 +764,6 @@ Converter::GetTextureSampleType(Texture::SampleType SampleType) {
   }
 }
 
-llvm::Value *
-Converter::GetSamplePos(llvm::Value *SampleCount, llvm::Value *Index) {
-  using namespace llvm;
-
-  auto &Context = air.getContext();
-  auto Attrs = AttributeList::get(
-      Context, {{~0U, Attribute::get(Context, Attribute::AttrKind::NoUnwind)},
-                {~0U, Attribute::get(Context, Attribute::AttrKind::WillReturn)},
-                {~0U, Attribute::get(Context, Attribute::AttrKind::ReadNone)}}
-  );
-
-  std::string FnName = "dxmt.sample_pos.i32";
-  auto Fn = air.getModule()->getOrInsertFunction(
-      FnName, llvm::FunctionType::get(air.getFloatTy(2), {air.getIntTy(), air.getIntTy()}, false), Attrs
-  );
-  return ir.CreateCall(Fn, {SampleCount, Index});
-}
-
 llvm::Expected<std::tuple<Value *, Value *, Value *>>
 Converter::BuildRwAddress(
     Texture::ResourceKind LogicalKind, Value *C0, Value *C1, Value *C2, Value *MipOrSampleIndex, int32_t Off0,
@@ -984,7 +966,7 @@ Converter::EmitDxilOp(CallInst &Call) {
     auto Index = Get(Call.getOperand(1));
     if (!Index)
       return Index.takeError();
-    auto Position = GetSamplePos(air.CreateGetNumSamples(), *Index);
+    auto Position = air.CreateSamplePosition(air.CreateGetNumSamples(), *Index);
     return ir.CreateInsertValue(
         ir.CreateInsertValue(
             llvm::PoisonValue::get(MapType(Call.getType())), ir.CreateExtractElement(Position, 0ull), {0ull}
@@ -2620,7 +2602,7 @@ Converter::EmitGetTextureSamplePos(const CallInst &Call) {
     return Index.takeError();
   auto *SampleCount =
       air.CreateTextureQuery(Texture, TextureDescriptor->ResourceHandle, Texture::num_samples, ir.getInt32(0));
-  auto Position = GetSamplePos(SampleCount, *Index);
+  auto Position = air.CreateSamplePosition(SampleCount, *Index);
   return ir.CreateInsertValue(
       ir.CreateInsertValue(
           llvm::PoisonValue::get(MapType(Call.getType())), ir.CreateExtractElement(Position, 0ull), {0ull}

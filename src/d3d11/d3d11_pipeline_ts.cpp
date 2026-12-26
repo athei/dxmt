@@ -85,7 +85,7 @@ public:
           depth_stencil_format == WMTPixelFormatInvalid,
           unorm_output_reg_mask, pDesc->ShaderDepthBias,
           pDesc->SampleCount > 1 && pDesc->PixelShader->reflection().UAVSlotMask, pDesc->NoEarlyTests,
-          pDesc->AtomicStoreMask});
+          pDesc->AtomicStoreMask, pDesc->RasterSampleCount});
       ps_valid_render_targets = pDesc->PixelShader->reflection().PSValidRenderTargets;
     } else {
       PixelShader = nullptr;

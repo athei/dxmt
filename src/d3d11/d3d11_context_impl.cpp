@@ -5553,6 +5553,10 @@ public:
     /* 1 in a pass without targets, whatever its count: with that count the pixel shader would run once per sample if it
        writes memory */
     Desc.SampleCount = state_.OutputMerger.SampleCount;
+    Desc.RasterSampleCount = pass_sample_count_ > Desc.SampleCount && Desc.PixelShader &&
+                                     Desc.PixelShader->reflection().PixelShader.HasCentroidPosition
+                                 ? pass_sample_count_
+                                 : 0;
     Desc.ShaderDepthBias = UseShaderDepthBias(Desc);
     Desc.NoEarlyTests =
         Desc.PixelShader && LosesEarlyStores() && !DepthStencilCanFail() && !TakesSamplesLate(Desc);

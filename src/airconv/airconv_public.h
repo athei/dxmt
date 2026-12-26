@@ -126,6 +126,8 @@ struct MTL_PIXEL_SHADER_REFLECTION {
   uint32_t HasDepthOutput : 1;
   uint32_t EarlyFragmentTests : 1;
   uint32_t HasDiscard : 1;
+  /* It uses SM50_SHADER_PSO_PIXEL_SHADER_DATA::raster_sample_count */
+  uint32_t HasCentroidPosition : 1;
 };
 
 struct MTL_SHADER_REFLECTION {
@@ -368,6 +370,8 @@ struct SM50_SHADER_PSO_PIXEL_SHADER_DATA {
       texture writes with more than one sample. Only for a pipeline without a
       depth or stencil test that takes no sample away after the shader ran */
   bool no_early_tests;
+  /** the samples of SV_Coverage if the pipeline has fewer, or else 0 */
+  uint8_t raster_sample_count;
   /** the UAV slots to store to with atomics: Metal keeps an atomic store where it
       drops a texture write. Only for R32Uint and R32Sint views with atomic
       usage */

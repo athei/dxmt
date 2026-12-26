@@ -580,6 +580,7 @@ public:
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
       data_ps.multisampled = pDesc->SampleDesc.Count > 1;
       data_ps.no_early_tests = false;
+      data_ps.raster_sample_count = 0;
       data_ps.atomic_store_mask = 0;
       data_ps.unorm_output_reg_mask = 0;
       data_ps.sample_mask = pDesc->SampleMask;
@@ -880,6 +881,7 @@ public:
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
       data_ps.multisampled = pDesc->SampleDesc.Count > 1;
       data_ps.no_early_tests = false;
+      data_ps.raster_sample_count = 0;
       data_ps.atomic_store_mask = 0;
       data_ps.unorm_output_reg_mask = 0;
       data_ps.sample_mask = pDesc->SampleMask;
@@ -1117,6 +1119,7 @@ public:
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
       data_ps.multisampled = pDesc->SampleDesc.Count > 1;
       data_ps.no_early_tests = false;
+      data_ps.raster_sample_count = 0;
       data_ps.atomic_store_mask = 0;
       data_ps.unorm_output_reg_mask = 0;
       data_ps.sample_mask = pDesc->SampleMask;

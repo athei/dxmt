@@ -373,6 +373,20 @@ void handle_signature_ps(
     auto interpolation =
       to_air_interpolation(Inst.m_InputPSDeclSIV.InterpolationMode);
     uint32_t assigned_index;
+    if (siv == D3D10_SB_NAME_POSITION && (interpolation == Interpolation::centroid_perspective ||
+                                          interpolation == Interpolation::centroid_no_perspective)) {
+      assigned_index = func_signature.DefineInput(InputPosition{.interpolation = Interpolation::center_no_perspective});
+      sm50_shader->shader_info.use_samplepos = true;
+      sm50_shader->ps_has_centroid_position = 1;
+      signature_handlers.push_back([=](SignatureContext &ctx) {
+        ctx.pulls_centroid = true;
+        ctx.prologue.Add([=](IOHelper &io) -> llvm::Error {
+          return io.InitializeCentroidPosition(assigned_index, reg, mask);
+        });
+      });
+      max_input_register = std::max(reg + 1, max_input_register);
+      break;
+    }
     switch (siv) {
     case D3D10_SB_NAME_POSITION:
       // assert(
