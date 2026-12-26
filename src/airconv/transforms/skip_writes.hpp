@@ -32,10 +32,14 @@ bool MayWait(const Module &M);
  *
  * An atomic whose result the shader uses stays, with an operand that does not change the word.
  *
- * Changes nothing unless each loop of the function is known to end without the run's own writes. A loop that waits for
- * memory the shader writes can wait for what its own write brings about, as one that waits for the turn of a ticket it
- * drew. Of these only a loop that repeats a compare-exchange until no other run comes between is known to end. A shader
- * with another one, also a spin lock, writes in the run of each sample and after a discard, which is wrong.
+ * A loop that waits for memory the shader writes can wait for what its own write brings about, as one that waits for the
+ * turn of a ticket it drew. Of these only a loop that repeats a compare-exchange until no other run comes between is
+ * known to end without the run's own writes. In a shader with another one, also a spin lock, a run that is discarded or
+ * whose sample the mask excludes leaves these loops, as its color is dropped. The color of the other samples can come from
+ * the loop, so there each sample's run stays and writes, which is wrong. Metal does not run the samples of a pixel side by
+ * side, so none can write for the others.
+ *
+ * Changes nothing if the way out of such a loop or the function's calls cannot be followed.
  *
  * Runs after DropTextureFencesPass, which looks for a fence next to its write.
  */

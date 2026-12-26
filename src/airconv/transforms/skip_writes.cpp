@@ -326,10 +326,12 @@ public:
         Reads.push_back(&I);
   }
 
-  bool
-  End() {
+  /* The loops that are not known to end, inner ones first, or none if what the function does cannot be followed. */
+  Optional<SmallVector<Loop *, 4>>
+  Waiting() {
+    SmallVector<Loop *, 4> Found;
     if (Reads.empty())
-      return true;
+      return Found;
     /* An irreducible cycle is no loop to LoopInfo, and a function of the shader can have loops and read memory. */
     ReversePostOrderTraversal<Function *> Order(&F);
     if (containsIrreducibleCFG<BasicBlock *>(Order, LI) || any_of(instructions(F), [](const Instruction &I) {
@@ -337,10 +339,38 @@ public:
           auto *Called = Call ? Call->getCalledFunction() : nullptr;
           return Call && (!Called || !Called->isDeclaration()) && !Call->doesNotAccessMemory();
         }))
-      return false;
+      return None;
     if (!LI.empty())
       FindDependent();
-    return all_of(LI.getLoopsInPreorder(), [&](Loop *L) { return !DependsOnMemory(*L) || RepeatsExchange(*L); });
+    auto All = LI.getLoopsInPreorder();
+    for (auto *L : reverse(All))
+      if (DependsOnMemory(*L) && !RepeatsExchange(*L))
+        Found.push_back(L);
+    return Found;
+  }
+
+  /* The branches that lead from the loop's header out of it, each with the successor to take, or none. */
+  static SmallVector<std::pair<BranchInst *, unsigned>, 4>
+  WayOut(const Loop &L) {
+    DenseMap<BasicBlock *, std::pair<BranchInst *, unsigned>> From;
+    SmallVector<BasicBlock *, 16> Blocks{L.getHeader()};
+    std::pair<BranchInst *, unsigned> Exit{nullptr, 0};
+    for (unsigned At = 0; At < Blocks.size() && !Exit.first; At++) {
+      auto *Branch = dyn_cast<BranchInst>(Blocks[At]->getTerminator());
+      for (unsigned To = 0; Branch && To < Branch->getNumSuccessors(); To++) {
+        auto *Next = Branch->getSuccessor(To);
+        if (!L.contains(Next))
+          Exit = {Branch, To};
+        else if (Next != L.getHeader() && From.try_emplace(Next, Branch, To).second)
+          Blocks.push_back(Next);
+      }
+    }
+    SmallVector<std::pair<BranchInst *, unsigned>, 4> Way;
+    while (Exit.first) {
+      Way.push_back(Exit);
+      Exit = From.lookup(Exit.first->getParent());
+    }
+    return Way;
   }
 
 private:
@@ -569,7 +599,7 @@ private:
 
 /* Whether the run is one of those that MarkWritingRun describes. */
 static Value *
-IsWritingRun(IRBuilder<> &Builder, Function &F, const MDNode &Mark) {
+IsWritingRun(IRBuilder<> &Builder, Function &F, const MDNode &Mark, bool EachSample) {
   const uint32_t SampleMask = Marked(Mark, 0);
   if (Mark.getNumOperands() == 1)
     return Builder.getInt1(SampleMask & 1);
@@ -577,7 +607,7 @@ IsWritingRun(IRBuilder<> &Builder, Function &F, const MDNode &Mark) {
   auto InMask = [&] {
     return Builder.CreateTrunc(Builder.CreateLShr(Builder.getInt32(SampleMask), Sample), Builder.getInt1Ty());
   };
-  if (Mark.getNumOperands() == 2)
+  if (Mark.getNumOperands() == 2 || EachSample)
     return InMask();
   Value *Before = Builder.CreateSub(Builder.CreateShl(Builder.getInt32(1), Sample), Builder.getInt32(1));
   // Nothing simplifies the code after this pass
@@ -585,6 +615,17 @@ IsWritingRun(IRBuilder<> &Builder, Function &F, const MDNode &Mark) {
     Before = Builder.CreateAnd(Before, SampleMask);
   auto *IsFirst = Builder.CreateICmpEQ(Builder.CreateAnd(F.getArg(Marked(Mark, 2)), Before), Builder.getInt32(0));
   return SampleMask != ~0u ? Builder.CreateAnd(InMask(), IsFirst) : IsFirst;
+}
+
+/* Makes the branch go to the successor if the run is discarded. */
+static void
+LeaveUnless(BranchInst *Branch, unsigned Successor, AllocaInst *Live) {
+  if (!Branch->isConditional())
+    return;
+  IRBuilder<> Builder(Branch);
+  auto *IsLive = Builder.CreateLoad(Builder.getInt1Ty(), Live);
+  Branch->setCondition(Successor ? Builder.CreateAnd(Branch->getCondition(), IsLive)
+                                 : Builder.CreateOr(Branch->getCondition(), Builder.CreateNot(IsLive)));
 }
 
 static void
@@ -622,24 +663,47 @@ SkipWritesPass::run(Function &F, FunctionAnalysisManager &AM) {
   for (auto &I : instructions(F))
     if (Callee(I) == "air.discard_fragment")
       Discards.push_back(&I);
+  auto AfterDiscard = [&](Instruction *I) {
+    return any_of(Discards, [&](auto *Discard) { return isPotentiallyReachable(Discard, I); });
+  };
   SmallVector<Instruction *, 16> Writes;
   for (auto &I : instructions(F))
-    if (WritesDeviceMemory(I) &&
-        (WritingRun || any_of(Discards, [&](auto *Discard) { return isPotentiallyReachable(Discard, &I); })))
+    if (WritesDeviceMemory(I) && (WritingRun || AfterDiscard(&I)))
       Writes.push_back(&I);
   if (Writes.empty() && !F.getMetadata(UnlessWaitingMetadata))
     return PreservedAnalyses::all();
-  if (!Loops(F, SampleIndex(F), AM.getResult<LoopAnalysis>(F)).End())
+  Loops All(F, SampleIndex(F), AM.getResult<LoopAnalysis>(F));
+  auto Waiting = All.Waiting();
+  if (!Waiting)
     return PreservedAnalyses::all();
-  F.setMetadata(UnlessWaitingMetadata, nullptr);
+  if (Waiting->empty()) {
+    F.setMetadata(UnlessWaitingMetadata, nullptr);
+  } else {
+    /* A loop that waits for the turn of another run needs the writes of each run that is in it. A run that is discarded
+       or whose sample the mask excludes leaves it instead, as nothing is left of its color. The color of the other
+       samples can come from the loop. */
+    if (WritingRun && Marked(*WritingRun, 0) == ~0u)
+      WritingRun = nullptr;
+    if (!WritingRun)
+      erase_if(Writes, [&](Instruction *Write) { return !AfterDiscard(Write); });
+  }
   if (Writes.empty())
     return PreservedAnalyses::all();
+  SmallVector<std::pair<BranchInst *, unsigned>, 8> Leaving;
+  for (auto *L : *Waiting) {
+    auto Way = All.WayOut(*L);
+    if (Way.empty())
+      return PreservedAnalyses::all();
+    Leaving.append(Way);
+  }
 
   IRBuilder<> Entry(&F.getEntryBlock(), F.getEntryBlock().getFirstInsertionPt());
   auto *Live = Entry.CreateAlloca(Entry.getInt1Ty());
-  Entry.CreateStore(WritingRun ? IsWritingRun(Entry, F, *WritingRun) : Entry.getTrue(), Live);
+  Entry.CreateStore(WritingRun ? IsWritingRun(Entry, F, *WritingRun, !Waiting->empty()) : Entry.getTrue(), Live);
   for (auto *Discard : Discards)
     new StoreInst(ConstantInt::getFalse(F.getContext()), Live, Discard);
+  for (auto [Branch, Successor] : Leaving)
+    LeaveUnless(Branch, Successor, Live);
   for (auto *Write : Writes)
     WriteOnlyIf(Write, Live);
   DominatorTree Tree(F);
