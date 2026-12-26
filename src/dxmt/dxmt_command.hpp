@@ -66,9 +66,14 @@ public:
     dispatchThreads({elements_uint, 1, 1});
   }
 
+  /* The integer clears write the bits of `value` to a texture of a signed format with `is_signed` */
   void
-  ClearTextureBufferUint(WMT::Texture texture, uint32_t offset, uint32_t size, const std::array<uint32_t, 4> &value) {
-    setComputePipelineState(clear_texture_buffer_uint_pipeline, {32, 1, 1});
+  ClearTextureBufferUint(
+      WMT::Texture texture, uint32_t offset, uint32_t size, const std::array<uint32_t, 4> &value, bool is_signed
+  ) {
+    setComputePipelineState(
+        is_signed ? clear_texture_buffer_sint_pipeline : clear_texture_buffer_uint_pipeline, {32, 1, 1}
+    );
     setComputeTexture(texture, 0);
     struct CLEAR_UINT_DATA {
       const std::array<uint32_t, 4> value;
@@ -107,8 +112,8 @@ public:
   }
 
   void
-  ClearTexture2DUint(WMT::Texture texture, const std::array<uint32_t, 4> &value) {
-    setComputePipelineState(clear_texture_2d_uint_pipeline, {8, 4, 1});
+  ClearTexture2DUint(WMT::Texture texture, const std::array<uint32_t, 4> &value, bool is_signed) {
+    setComputePipelineState(is_signed ? clear_texture_2d_sint_pipeline : clear_texture_2d_uint_pipeline, {8, 4, 1});
     setComputeTexture(texture, 0);
     setComputeBytes(value.data(), 16, 1);
     dispatchThreads({texture.width(), texture.height(), 1});
@@ -123,8 +128,8 @@ public:
   }
 
   void
-  ClearTexture2DArrayUint(WMT::Texture texture, const std::array<uint32_t, 4> &value) {
-    setComputePipelineState(clear_texture_2d_array_uint_pipeline, {8, 4, 1});
+  ClearTexture2DArrayUint(WMT::Texture texture, const std::array<uint32_t, 4> &value, bool is_signed) {
+    setComputePipelineState(is_signed ? clear_texture_2d_array_sint_pipeline : clear_texture_2d_array_uint_pipeline, {8, 4, 1});
     setComputeTexture(texture, 0);
     setComputeBytes(value.data(), 16, 1);
     dispatchThreads({texture.width(), texture.height(), texture.arrayLength()});
@@ -147,8 +152,8 @@ public:
   }
 
   void
-  ClearTexture3DUint(WMT::Texture texture, const std::array<uint32_t, 4> &value) {
-    setComputePipelineState(clear_texture_3d_uint_pipeline, {8, 4, 1});
+  ClearTexture3DUint(WMT::Texture texture, const std::array<uint32_t, 4> &value, bool is_signed) {
+    setComputePipelineState(is_signed ? clear_texture_3d_sint_pipeline : clear_texture_3d_uint_pipeline, {8, 4, 1});
     setComputeTexture(texture, 0);
     setComputeBytes(value.data(), 16, 1);
     dispatchThreads({texture.width(), texture.height(), texture.depth()});
@@ -228,6 +233,10 @@ private:
   WMT::Reference<WMT::ComputePipelineState> clear_texture_2d_array_uint_pipeline;
   WMT::Reference<WMT::ComputePipelineState> clear_texture_3d_uint_pipeline;
   WMT::Reference<WMT::ComputePipelineState> clear_texture_buffer_uint_pipeline;
+  WMT::Reference<WMT::ComputePipelineState> clear_texture_2d_sint_pipeline;
+  WMT::Reference<WMT::ComputePipelineState> clear_texture_2d_array_sint_pipeline;
+  WMT::Reference<WMT::ComputePipelineState> clear_texture_3d_sint_pipeline;
+  WMT::Reference<WMT::ComputePipelineState> clear_texture_buffer_sint_pipeline;
   WMT::Reference<WMT::ComputePipelineState> clear_buffer_uint_pipeline;
   WMT::Reference<WMT::ComputePipelineState> clear_texture_1d_float_pipeline;
   WMT::Reference<WMT::ComputePipelineState> clear_texture_1d_array_float_pipeline;

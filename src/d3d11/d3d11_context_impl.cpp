@@ -944,6 +944,28 @@ public:
     ClearRenderTargetView(static_cast<D3D11RenderTargetView *>(pRenderTargetView), ColorRGBA);
   }
 
+  static void
+  ClearTextureFloat(
+      ArgumentEncodingContext &enc, WMT::Texture texture, D3D11_UAV_DIMENSION dimension,
+      const std::array<float, 4> &value
+  ) {
+    switch (dimension) {
+    default:
+      break;
+    case D3D11_UAV_DIMENSION_TEXTURE1D:
+    case D3D11_UAV_DIMENSION_TEXTURE2D:
+      enc.emulated_cmd.ClearTexture2DFloat(texture, value);
+      break;
+    case D3D11_UAV_DIMENSION_TEXTURE1DARRAY:
+    case D3D11_UAV_DIMENSION_TEXTURE2DARRAY:
+      enc.emulated_cmd.ClearTexture2DArrayFloat(texture, value);
+      break;
+    case D3D11_UAV_DIMENSION_TEXTURE3D:
+      enc.emulated_cmd.ClearTexture3DFloat(texture, value);
+      break;
+    }
+  }
+
   void
   STDMETHODCALLTYPE
   ClearUnorderedAccessViewUint(ID3D11UnorderedAccessView *pUnorderedAccessView, const UINT Values[4]) override {
@@ -976,42 +998,57 @@ public:
             auto [buffer_alloc, offset] = enc.access(buffer, slice.byteOffset, slice.byteLength, ResourceAccess::Write);
             enc.emulated_cmd.ClearBufferUint(buffer_alloc->buffer(), slice.byteOffset + offset, slice.byteLength >> 2, value);
           } else {
+            auto view_format = buffer->pixelFormat(viewId);
+            auto bits = MTLGetFormatBits(view_format, value);
+            if (bits.kind == FormatBits::Kind::Unsupported) {
+              WARN("ClearUnorderedAccessViewUint: unhandled format ", view_format);
+              return;
+            }
             auto [view, element_offset] = enc.access(buffer, viewId, ResourceAccess::Write);
-            enc.emulated_cmd.ClearTextureBufferUint(view.texture, slice.firstElement + element_offset, slice.elementCount, value);
+            auto first = slice.firstElement + element_offset;
+            if (bits.kind == FormatBits::Kind::Float)
+              enc.emulated_cmd.ClearTextureBufferFloat(view.texture, first, slice.elementCount, bits.f32);
+            else
+              enc.emulated_cmd.ClearTextureBufferUint(
+                  view.texture, first, slice.elementCount, bits.u32, bits.kind == FormatBits::Kind::Sint
+              );
           }
         }
       });
     else
       EmitOP([=, texture = pUAV->texture(), viewId = pUAV->viewId(),
             value = std::array<uint32_t, 4>({Values[0], Values[1], Values[2], Values[3]}),
-            dimension = desc.ViewDimension](ArgumentEncodingContext &enc) mutable {
+            dimension = desc.ViewDimension](ArgumentEncodingContext &enc) {
         auto view_format = texture->pixelFormat(viewId);
-        auto uint_format = MTLGetUnsignedIntegerFormat((WMTPixelFormat)view_format);
-        /* RG11B10Float is a special case */
-        if (view_format == WMTPixelFormatRG11B10Float) {
-          uint_format = WMTPixelFormatR32Uint;
-          value[0] = ((value[0] & 0x7FF) << 0) | ((value[1] & 0x7FF) << 11) | ((value[2] & 0x3FF) << 22);
-        }
-
-        if (uint_format == WMTPixelFormatInvalid) {
+        auto bits = MTLGetFormatBits(view_format, value);
+        if (bits.kind == FormatBits::Kind::Unsupported) {
           WARN("ClearUnorderedAccessViewUint: unhandled format ", view_format);
           return;
         }
-        auto viewChecked = texture->checkViewUseFormat(viewId, uint_format);
-        WMT::Texture texture_handle = enc.access(texture, viewChecked, ResourceAccess::Write).texture;
+        /* A view of an unsigned format would take the bits as they are, but needs a usage flag that costs the texture
+           its lossless compression. The format itself takes the value that it stores as these bits. Two kinds of
+           values keep their meaning but not their bits, which a copy shows: Metal stores the lowest value of an SNORM
+           format as the one above it, also -1, and a NaN of a float shorter than 32 bits without its payload */
+        auto unswizzled = texture->checkViewUseFormat(viewId, (WMTPixelFormat)ORIGINAL_FORMAT(view_format));
+        WMT::Texture texture_handle = enc.access(texture, unswizzled, ResourceAccess::Write).texture;
+        if (bits.kind == FormatBits::Kind::Float) {
+          ClearTextureFloat(enc, texture_handle, dimension, bits.f32);
+          return;
+        }
+        const bool is_signed = bits.kind == FormatBits::Kind::Sint;
         switch (dimension) {
         default:
           break;
         case D3D11_UAV_DIMENSION_TEXTURE1D:
         case D3D11_UAV_DIMENSION_TEXTURE2D:
-          enc.emulated_cmd.ClearTexture2DUint(texture_handle, value);
+          enc.emulated_cmd.ClearTexture2DUint(texture_handle, bits.u32, is_signed);
           break;
         case D3D11_UAV_DIMENSION_TEXTURE1DARRAY:
         case D3D11_UAV_DIMENSION_TEXTURE2DARRAY:
-          enc.emulated_cmd.ClearTexture2DArrayUint(texture_handle, value);
+          enc.emulated_cmd.ClearTexture2DArrayUint(texture_handle, bits.u32, is_signed);
           break;
         case D3D11_UAV_DIMENSION_TEXTURE3D:
-          enc.emulated_cmd.ClearTexture3DUint(texture_handle, value);
+          enc.emulated_cmd.ClearTexture3DUint(texture_handle, bits.u32, is_signed);
           break;
         }
       });
@@ -1058,22 +1095,7 @@ public:
     else
       EmitOP([=, texture = pUAV->texture(), viewId = pUAV->viewId(), dimension = desc.ViewDimension,
             value = std::array<float, 4>({Values[0], Values[1], Values[2], Values[3]})](ArgumentEncodingContext &enc) {
-        WMT::Texture texture_handle = enc.access(texture, viewId, ResourceAccess::Write).texture;
-        switch (dimension) {
-        default:
-          break;
-        case D3D11_UAV_DIMENSION_TEXTURE1D:
-        case D3D11_UAV_DIMENSION_TEXTURE2D:
-          enc.emulated_cmd.ClearTexture2DFloat(texture_handle, value);
-          break;
-        case D3D11_UAV_DIMENSION_TEXTURE1DARRAY:
-        case D3D11_UAV_DIMENSION_TEXTURE2DARRAY:
-          enc.emulated_cmd.ClearTexture2DArrayFloat(texture_handle, value);
-          break;
-        case D3D11_UAV_DIMENSION_TEXTURE3D:
-          enc.emulated_cmd.ClearTexture3DFloat(texture_handle, value);
-          break;
-        }
+        ClearTextureFloat(enc, enc.access(texture, viewId, ResourceAccess::Write).texture, dimension, value);
       });
     InvalidateCurrentPass();
   }

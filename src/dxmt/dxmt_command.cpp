@@ -34,6 +34,10 @@ EmulatedCommandContext::EmulatedCommandContext(WMT::Device device, InternalComma
   CREATE_PIPELINE(clear_texture_2d_array_uint);
   CREATE_PIPELINE(clear_texture_3d_uint);
   CREATE_PIPELINE(clear_texture_buffer_uint);
+  CREATE_PIPELINE(clear_texture_2d_sint);
+  CREATE_PIPELINE(clear_texture_2d_array_sint);
+  CREATE_PIPELINE(clear_texture_3d_sint);
+  CREATE_PIPELINE(clear_texture_buffer_sint);
   CREATE_PIPELINE(clear_buffer_uint);
   CREATE_PIPELINE(clear_texture_1d_float);
   CREATE_PIPELINE(clear_texture_1d_array_float);

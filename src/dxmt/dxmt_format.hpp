@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Metal.hpp"
+#include <array>
 #include <map>
 
 namespace dxmt {
@@ -84,6 +85,17 @@ int32_t MTLQueryDXGIFormat(WMT::Device device, uint32_t format, MTL_DXGI_FORMAT_
 uint32_t MTLGetTexelSize(WMTPixelFormat format);
 
 WMTPixelFormat MTLGetUnsignedIntegerFormat(WMTPixelFormat format);
+
+/* What a format stores when each of its channels takes the lower bits of an integer, by the kind of its channels:
+   Float is the value to write for normalized and floating point channels, Uint and Sint the bits for integer ones,
+   with the sign of the channel extended for Sint */
+struct FormatBits {
+  enum class Kind { Unsupported, Float, Uint, Sint } kind;
+  std::array<float, 4> f32;
+  std::array<uint32_t, 4> u32;
+};
+
+FormatBits MTLGetFormatBits(WMTPixelFormat format, const std::array<uint32_t, 4> &value);
 
 bool IsUnorm8RenderTargetFormat(WMTPixelFormat format);
 

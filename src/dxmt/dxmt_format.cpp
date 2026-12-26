@@ -2,9 +2,11 @@
 #include "dxmt_format.hpp"
 #include "util_error.hpp"
 #include "dxgi.h"
+#include <bit>
 #include <cassert>
 #include <cmath>
 #include <cstdint>
+#include <optional>
 
 #define APPEND_CAP(format, caps) textureCapabilities[format] = textureCapabilities[format] | caps;
 
@@ -1307,6 +1309,136 @@ MTLGetUnsignedIntegerFormat(WMTPixelFormat format) {
   };
   return WMTPixelFormatInvalid;
 };
+
+namespace {
+
+enum class ChannelKind { Unorm, Snorm, Float, Uint, Sint };
+
+struct FormatChannels {
+  ChannelKind kind;
+  /* of red, green, blue and alpha, 0 for one that the format does not have */
+  std::array<uint8_t, 4> bits;
+};
+
+std::optional<FormatChannels>
+GetFormatChannels(WMTPixelFormat format) {
+  switch (format) {
+  case WMTPixelFormatA8Unorm:
+    return FormatChannels{ChannelKind::Unorm, {0, 0, 0, 8}};
+  case WMTPixelFormatR8Unorm:
+  case WMTPixelFormatRG8Unorm:
+  case WMTPixelFormatRGBA8Unorm:
+  case WMTPixelFormatBGRA8Unorm:
+  case WMTPixelFormatBGRX8Unorm:
+    return FormatChannels{ChannelKind::Unorm, {8, 8, 8, 8}};
+  case WMTPixelFormatR16Unorm:
+  case WMTPixelFormatRG16Unorm:
+  case WMTPixelFormatRGBA16Unorm:
+    return FormatChannels{ChannelKind::Unorm, {16, 16, 16, 16}};
+  case WMTPixelFormatRGB10A2Unorm:
+    return FormatChannels{ChannelKind::Unorm, {10, 10, 10, 2}};
+  case WMTPixelFormatR8Snorm:
+  case WMTPixelFormatRG8Snorm:
+  case WMTPixelFormatRGBA8Snorm:
+    return FormatChannels{ChannelKind::Snorm, {8, 8, 8, 8}};
+  case WMTPixelFormatR16Snorm:
+  case WMTPixelFormatRG16Snorm:
+  case WMTPixelFormatRGBA16Snorm:
+    return FormatChannels{ChannelKind::Snorm, {16, 16, 16, 16}};
+  case WMTPixelFormatRG11B10Float:
+    return FormatChannels{ChannelKind::Float, {11, 11, 10, 0}};
+  case WMTPixelFormatR16Float:
+  case WMTPixelFormatRG16Float:
+  case WMTPixelFormatRGBA16Float:
+    return FormatChannels{ChannelKind::Float, {16, 16, 16, 16}};
+  case WMTPixelFormatR32Float:
+  case WMTPixelFormatRG32Float:
+  case WMTPixelFormatRGBA32Float:
+    return FormatChannels{ChannelKind::Float, {32, 32, 32, 32}};
+  case WMTPixelFormatR8Uint:
+  case WMTPixelFormatRG8Uint:
+  case WMTPixelFormatRGBA8Uint:
+    return FormatChannels{ChannelKind::Uint, {8, 8, 8, 8}};
+  case WMTPixelFormatR8Sint:
+  case WMTPixelFormatRG8Sint:
+  case WMTPixelFormatRGBA8Sint:
+    return FormatChannels{ChannelKind::Sint, {8, 8, 8, 8}};
+  case WMTPixelFormatR16Uint:
+  case WMTPixelFormatRG16Uint:
+  case WMTPixelFormatRGBA16Uint:
+    return FormatChannels{ChannelKind::Uint, {16, 16, 16, 16}};
+  case WMTPixelFormatR16Sint:
+  case WMTPixelFormatRG16Sint:
+  case WMTPixelFormatRGBA16Sint:
+    return FormatChannels{ChannelKind::Sint, {16, 16, 16, 16}};
+  case WMTPixelFormatRGB10A2Uint:
+    return FormatChannels{ChannelKind::Uint, {10, 10, 10, 2}};
+  case WMTPixelFormatR32Uint:
+  case WMTPixelFormatRG32Uint:
+  case WMTPixelFormatRGBA32Uint:
+    return FormatChannels{ChannelKind::Uint, {32, 32, 32, 32}};
+  case WMTPixelFormatR32Sint:
+  case WMTPixelFormatRG32Sint:
+  case WMTPixelFormatRGBA32Sint:
+    return FormatChannels{ChannelKind::Sint, {32, 32, 32, 32}};
+  default:
+    return std::nullopt;
+  }
+}
+
+/* The value of a float of 10, 11, 16 or 32 bits. The two short ones have no sign */
+float
+DecodeFloat(uint32_t value, unsigned bits) {
+  if (bits == 32)
+    return std::bit_cast<float>(value);
+  unsigned mantissa_bits = bits == 16 ? 10 : bits - 5;
+  uint32_t mantissa = value & ((1u << mantissa_bits) - 1);
+  uint32_t exponent = (value >> mantissa_bits) & 0x1f;
+  uint32_t sign = (value >> (mantissa_bits + 5)) << 31;
+  if (!exponent)
+    return std::copysign(std::ldexp((float)mantissa, -14 - (int)mantissa_bits), std::bit_cast<float>(sign));
+  /* Infinity and NaN keep the highest exponent, the others move from a bias of 15 to one of 127 */
+  exponent += exponent == 0x1f ? 0xff - 0x1f : 127 - 15;
+  return std::bit_cast<float>(sign | exponent << 23 | mantissa << (23 - mantissa_bits));
+}
+
+} // namespace
+
+FormatBits
+MTLGetFormatBits(WMTPixelFormat format, const std::array<uint32_t, 4> &value) {
+  FormatBits result = {};
+  auto channels = GetFormatChannels(format);
+  if (!channels)
+    return result;
+  result.kind = channels->kind == ChannelKind::Uint   ? FormatBits::Kind::Uint
+                : channels->kind == ChannelKind::Sint ? FormatBits::Kind::Sint
+                                                      : FormatBits::Kind::Float;
+  for (unsigned i = 0; i < 4; i++) {
+    unsigned bits = channels->bits[i];
+    if (!bits)
+      continue;
+    uint32_t max = ~0u >> (32 - bits);
+    int32_t extended = (int32_t)(value[i] << (32 - bits)) >> (32 - bits);
+    result.u32[i] = value[i] & max;
+    switch (channels->kind) {
+    case ChannelKind::Unorm:
+      result.f32[i] = (float)result.u32[i] / (float)max;
+      break;
+    case ChannelKind::Snorm:
+      result.f32[i] = (float)extended / (float)(max >> 1);
+      break;
+    case ChannelKind::Float:
+      result.f32[i] = DecodeFloat(result.u32[i], bits);
+      break;
+    case ChannelKind::Sint:
+      result.u32[i] = (uint32_t)extended;
+      break;
+    case ChannelKind::Uint:
+      break;
+    }
+  }
+  return result;
+}
 
 bool
 IsUnorm8RenderTargetFormat(WMTPixelFormat format) {
