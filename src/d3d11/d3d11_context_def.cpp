@@ -318,6 +318,7 @@ public:
         EmitST([query_id = building_query->second.second](ArgumentEncodingContext &enc) mutable {
           enc.endVisibilityResultQuery(enc.currentDeferredVisibilityQuery(query_id));
         });
+        ChangeOpenOcclusionQueries(desc.Query, -1);
         ctx_state.current_cmdlist->issued_visibility_query.push_back(std::move(building_query->second));
         ctx_state.building_visibility_queries.erase(building_query);
       }
@@ -325,6 +326,7 @@ public:
       EmitST([=](ArgumentEncodingContext &enc) mutable {
         enc.beginVisibilityResultQuery(enc.currentDeferredVisibilityQuery(query_id));
       });
+      ChangeOpenOcclusionQueries(desc.Query, 1);
       ctx_state.building_visibility_queries.insert(
           {(void *)pAsync, {static_cast<MTLD3D11OcclusionQuery *>(pAsync), query_id}}
       );
@@ -378,6 +380,7 @@ public:
       EmitST([query_id = building_query->second.second](ArgumentEncodingContext &enc) mutable {
         enc.endVisibilityResultQuery(enc.currentDeferredVisibilityQuery(query_id));
       });
+      ChangeOpenOcclusionQueries(desc.Query, -1);
       ctx_state.current_cmdlist->issued_visibility_query.push_back(std::move(building_query->second));
       ctx_state.building_visibility_queries.erase(building_query);
       break;

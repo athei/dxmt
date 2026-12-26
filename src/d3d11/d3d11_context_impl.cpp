@@ -3483,7 +3483,7 @@ public:
     if (should_invalidate_pass) {
       InvalidateCurrentPass();
     }
-    if (NumUAVs != D3D11_KEEP_UNORDERED_ACCESS_VIEWS && LosesEarlyStores())
+    if (NumUAVs != D3D11_KEEP_UNORDERED_ACCESS_VIEWS && LosesEarlyStores(state_.OutputMerger.SampleCount))
       InvalidateRenderPipeline(); // see AtomicStoreMask
   }
 
@@ -3593,7 +3593,7 @@ public:
     if (DepthStencilEnabled() != was_enabled && !state_.ShaderStages[PipelineStage::Pixel].Shader)
       InvalidateRenderPipeline();
     // See NoEarlyTests
-    if (DepthStencilCanFail() != could_fail && LosesEarlyStores())
+    if (DepthStencilCanFail() != could_fail && LosesEarlyStores(state_.OutputMerger.SampleCount))
       InvalidateRenderPipeline();
   }
 
@@ -3657,6 +3657,17 @@ public:
       dirty_state.set(DirtyState::RasterizerState);
       EndPassOfOtherSampleCount();
     }
+  }
+
+  /* See PipelineSampleCount. A predicate only tells 0 from other counts, which the runs do as well */
+  void
+  ChangeOpenOcclusionQueries(D3D11_QUERY Query, int32_t Change) {
+    if (Query != D3D11_QUERY_OCCLUSION)
+      return;
+    const bool was_open = open_occlusion_queries_;
+    open_occlusion_queries_ += Change;
+    if (was_open != bool(open_occlusion_queries_) && pass_uav_only_ && pass_sample_count_ > 1)
+      InvalidateRenderPipeline();
   }
 
   /* A pass without targets has the rasterizer state's sample count */
@@ -5550,17 +5561,37 @@ public:
       Desc.GSStripTopology = false;
     }
     Desc.IndexBufferFormat = GetIndexBufferFormat<IndexedDraw>();
-    /* 1 in a pass without targets, whatever its count: with that count the pixel shader would run once per sample if it
-       writes memory */
-    Desc.SampleCount = state_.OutputMerger.SampleCount;
+    Desc.SampleCount = PipelineSampleCount(Desc);
     Desc.RasterSampleCount = pass_sample_count_ > Desc.SampleCount && Desc.PixelShader &&
                                      Desc.PixelShader->reflection().PixelShader.HasCentroidPosition
                                  ? pass_sample_count_
                                  : 0;
     Desc.ShaderDepthBias = UseShaderDepthBias(Desc);
     Desc.NoEarlyTests =
-        Desc.PixelShader && LosesEarlyStores() && !DepthStencilCanFail() && !TakesSamplesLate(Desc);
-    Desc.AtomicStoreMask = Desc.PixelShader && LosesEarlyStores() && !Desc.NoEarlyTests ? AtomicStoreMask() : 0;
+        Desc.PixelShader && LosesEarlyStores(Desc.SampleCount) && !DepthStencilCanFail() && !TakesSamplesLate(Desc);
+    Desc.AtomicStoreMask =
+        Desc.PixelShader && LosesEarlyStores(Desc.SampleCount) && !Desc.NoEarlyTests ? AtomicStoreMask() : 0;
+  }
+
+  /**
+  The samples of the pipeline: those of the targets, and 1 in a pass without
+  any, whatever count it rasterizes with. With that count Metal runs a pixel
+  shader that writes memory once per sample. With 1 it runs once per pixel, but
+  an occlusion query counts these runs and not the samples, also if the shader
+  can drop samples. So while a query is open, the pipeline of such a shader has
+  the count of the pass, and the shader writes in one of the runs. Not if it
+  would lose stores then.
+  */
+  uint8_t
+  PipelineSampleCount(const MTL_GRAPHICS_PIPELINE_DESC &Desc) {
+    if (HasTargets() || !open_occlusion_queries_ || !Desc.PixelShader)
+      return state_.OutputMerger.SampleCount;
+    auto &reflection = Desc.PixelShader->reflection();
+    const bool counts_runs =
+        reflection.UAVSlotMask || reflection.PixelShader.HasDiscard || reflection.PixelShader.HasCoverageOutput;
+    if (!counts_runs || (LosesEarlyStores(pass_sample_count_) && TakesSamplesLate(Desc)))
+      return state_.OutputMerger.SampleCount;
+    return pass_sample_count_;
   }
 
   /**
@@ -5591,7 +5622,7 @@ public:
   TakesSamplesLate(const MTL_GRAPHICS_PIPELINE_DESC &Desc) {
     auto &ps = Desc.PixelShader->reflection().PixelShader;
     return ps.HasDiscard || ps.HasCoverageOutput || Desc.BlendState->IsAlphaToCoverage() ||
-           (~Desc.SampleMask & ((1u << Desc.SampleCount) - 1));
+           (~Desc.SampleMask & ((1u << pass_sample_count_) - 1));
   }
 
   /**
@@ -5599,9 +5630,9 @@ public:
   because it forces early tests, which it does with more than one sample
   */
   bool
-  LosesEarlyStores() {
+  LosesEarlyStores(uint32_t PipelineSampleCount) {
     auto PS = GetManagedShader<PipelineStage::Pixel>();
-    return PS && state_.OutputMerger.SampleCount > 1 && PS->reflection().PixelShader.EarlyFragmentTests &&
+    return PS && PipelineSampleCount > 1 && PS->reflection().PixelShader.EarlyFragmentTests &&
            PS->reflection().UAVTypedStoreMask;
   }
 
@@ -6288,6 +6319,8 @@ protected:
   /* The sample count of the last render pass, and whether it had no targets, so that the count is the rasterizer state's */
   uint32_t pass_sample_count_ = 1;
   bool pass_uav_only_ = false;
+  /* The queries of the type OCCLUSION between Begin and End */
+  uint32_t open_occlusion_queries_ = 0;
   /* ShaderDepthBias of the last pipeline */
   bool shader_depth_bias_ = false;
   /* IndexBufferFormat of the last tessellation or geometry pipeline: their

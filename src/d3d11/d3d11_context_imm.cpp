@@ -364,10 +364,12 @@ public:
       break;
     case D3D11_QUERY_OCCLUSION:
     case D3D11_QUERY_OCCLUSION_PREDICATE: {
-      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->Begin())
+      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->Begin()) {
         EmitST([query = Rc(query)](ArgumentEncodingContext &enc) mutable {
           enc.beginVisibilityResultQuery(std::move(query));
         });
+        ChangeOpenOcclusionQueries(desc.Query, 1);
+      }
       break;
     }
     case D3D11_QUERY_PIPELINE_STATISTICS: {
@@ -424,10 +426,12 @@ public:
     }
     case D3D11_QUERY_OCCLUSION:
     case D3D11_QUERY_OCCLUSION_PREDICATE: {
-      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->End())
+      if (auto query = static_cast<MTLD3D11OcclusionQuery *>(pAsync)->End()) {
         EmitST([query = Rc(query)](ArgumentEncodingContext &enc) mutable {
           enc.endVisibilityResultQuery(std::move(query));
         });
+        ChangeOpenOcclusionQueries(desc.Query, -1);
+      }
       promote_flush = true;
       break;
     }
