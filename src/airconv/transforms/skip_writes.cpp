@@ -19,15 +19,19 @@ namespace llvm::air {
 
 using namespace PatternMatch;
 
-static constexpr const char *FirstSampleMetadata = "dxmt.first_sample";
+static constexpr const char *WritingRunMetadata = "dxmt.writing_run";
 static constexpr const char *UnlessWaitingMetadata = "dxmt.unless_waiting";
 
 void
-MarkFirstSample(Function &F, unsigned Sample, unsigned Coverage) {
-  Metadata *Arguments[2];
-  for (unsigned At : {0, 1})
-    Arguments[At] = ConstantAsMetadata::get(ConstantInt::get(Type::getInt32Ty(F.getContext()), At ? Coverage : Sample));
-  F.setMetadata(FirstSampleMetadata, MDNode::get(F.getContext(), Arguments));
+MarkWritingRun(Function &F, uint32_t SampleMask, ArrayRef<unsigned> Arguments) {
+  SmallVector<Metadata *, 3> Operands;
+  auto Add = [&](uint32_t Value) {
+    Operands.push_back(ConstantAsMetadata::get(ConstantInt::get(Type::getInt32Ty(F.getContext()), Value)));
+  };
+  Add(SampleMask);
+  for (unsigned Argument : Arguments)
+    Add(Argument);
+  F.setMetadata(WritingRunMetadata, MDNode::get(F.getContext(), Operands));
 }
 
 void
@@ -40,10 +44,9 @@ MayWait(const Module &M) {
   return any_of(M, [](const Function &F) { return F.getMetadata(UnlessWaitingMetadata); });
 }
 
-/* The sample index, or with 1 the mask of the covered samples. */
-static Argument *
-Marked(Function &F, const MDNode &Mark, unsigned At) {
-  return F.getArg(mdconst::extract<ConstantInt>(Mark.getOperand(At))->getZExtValue());
+static uint32_t
+Marked(const MDNode &Mark, unsigned At) {
+  return mdconst::extract<ConstantInt>(Mark.getOperand(At))->getZExtValue();
 }
 
 static StringRef
@@ -564,11 +567,24 @@ private:
 };
 } // namespace
 
-/* Whether none of the samples before the run's is covered. */
+/* Whether the run is one of those that MarkWritingRun describes. */
 static Value *
-IsFirstSample(IRBuilder<> &Builder, Function &F, const MDNode &Mark) {
-  auto *Before = Builder.CreateSub(Builder.CreateShl(Builder.getInt32(1), Marked(F, Mark, 0)), Builder.getInt32(1));
-  return Builder.CreateICmpEQ(Builder.CreateAnd(Marked(F, Mark, 1), Before), Builder.getInt32(0));
+IsWritingRun(IRBuilder<> &Builder, Function &F, const MDNode &Mark) {
+  const uint32_t SampleMask = Marked(Mark, 0);
+  if (Mark.getNumOperands() == 1)
+    return Builder.getInt1(SampleMask & 1);
+  auto *Sample = F.getArg(Marked(Mark, 1));
+  auto InMask = [&] {
+    return Builder.CreateTrunc(Builder.CreateLShr(Builder.getInt32(SampleMask), Sample), Builder.getInt1Ty());
+  };
+  if (Mark.getNumOperands() == 2)
+    return InMask();
+  Value *Before = Builder.CreateSub(Builder.CreateShl(Builder.getInt32(1), Sample), Builder.getInt32(1));
+  // Nothing simplifies the code after this pass
+  if (SampleMask != ~0u)
+    Before = Builder.CreateAnd(Before, SampleMask);
+  auto *IsFirst = Builder.CreateICmpEQ(Builder.CreateAnd(F.getArg(Marked(Mark, 2)), Before), Builder.getInt32(0));
+  return SampleMask != ~0u ? Builder.CreateAnd(InMask(), IsFirst) : IsFirst;
 }
 
 static void
@@ -600,8 +616,8 @@ WriteOnlyIf(Instruction *Write, AllocaInst *Live) {
 
 PreservedAnalyses
 SkipWritesPass::run(Function &F, FunctionAnalysisManager &AM) {
-  auto *FirstSample = F.getMetadata(FirstSampleMetadata);
-  F.setMetadata(FirstSampleMetadata, nullptr);
+  auto *WritingRun = F.getMetadata(WritingRunMetadata);
+  F.setMetadata(WritingRunMetadata, nullptr);
   SmallVector<Instruction *, 4> Discards;
   for (auto &I : instructions(F))
     if (Callee(I) == "air.discard_fragment")
@@ -609,7 +625,7 @@ SkipWritesPass::run(Function &F, FunctionAnalysisManager &AM) {
   SmallVector<Instruction *, 16> Writes;
   for (auto &I : instructions(F))
     if (WritesDeviceMemory(I) &&
-        (FirstSample || any_of(Discards, [&](auto *Discard) { return isPotentiallyReachable(Discard, &I); })))
+        (WritingRun || any_of(Discards, [&](auto *Discard) { return isPotentiallyReachable(Discard, &I); })))
       Writes.push_back(&I);
   if (Writes.empty() && !F.getMetadata(UnlessWaitingMetadata))
     return PreservedAnalyses::all();
@@ -621,7 +637,7 @@ SkipWritesPass::run(Function &F, FunctionAnalysisManager &AM) {
 
   IRBuilder<> Entry(&F.getEntryBlock(), F.getEntryBlock().getFirstInsertionPt());
   auto *Live = Entry.CreateAlloca(Entry.getInt1Ty());
-  Entry.CreateStore(FirstSample ? IsFirstSample(Entry, F, *FirstSample) : Entry.getTrue(), Live);
+  Entry.CreateStore(WritingRun ? IsWritingRun(Entry, F, *WritingRun) : Entry.getTrue(), Live);
   for (auto *Discard : Discards)
     new StoreInst(ConstantInt::getFalse(F.getContext()), Live, Discard);
   for (auto *Write : Writes)

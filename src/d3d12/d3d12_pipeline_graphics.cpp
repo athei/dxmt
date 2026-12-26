@@ -578,7 +578,7 @@ public:
       data_ps.dual_source_blending = dual_source_blending;
       data_ps.disable_depth_output = false;
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
-      data_ps.multisampled = false;
+      data_ps.multisampled = pDesc->SampleDesc.Count > 1;
       data_ps.no_early_tests = false;
       data_ps.atomic_store_mask = 0;
       data_ps.unorm_output_reg_mask = 0;
@@ -878,7 +878,7 @@ public:
       data_ps.dual_source_blending = dual_source_blending;
       data_ps.disable_depth_output = false;
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
-      data_ps.multisampled = false;
+      data_ps.multisampled = pDesc->SampleDesc.Count > 1;
       data_ps.no_early_tests = false;
       data_ps.atomic_store_mask = 0;
       data_ps.unorm_output_reg_mask = 0;
@@ -1115,7 +1115,7 @@ public:
       data_ps.dual_source_blending = dual_source_blending;
       data_ps.disable_depth_output = false;
       data_ps.depth_bias = SM50_SHADER_DEPTH_BIAS_NONE;
-      data_ps.multisampled = false;
+      data_ps.multisampled = pDesc->SampleDesc.Count > 1;
       data_ps.no_early_tests = false;
       data_ps.atomic_store_mask = 0;
       data_ps.unorm_output_reg_mask = 0;

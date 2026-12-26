@@ -4,11 +4,15 @@
 namespace llvm::air {
 
 /**
- * Lets SkipWritesPass keep the writes of the first covered sample's run alone. Metal runs a fragment function that writes
- * memory once per covered sample, Direct3D a pixel shader once per pixel (D3D11.3 16.2). The arguments are the function's
- * sample index and the mask of the covered samples.
+ * Lets SkipWritesPass keep only the writes of the runs that Direct3D has too. It does not run a pixel shader for what the
+ * sample mask excludes, which Metal does not know. The arguments are those of the function:
+ *
+ * - None: it runs once per pixel, with one sample.
+ * - The sample index: it runs for each covered sample, in Direct3D too.
+ * - The sample index and the mask of the covered samples: Metal runs a function that writes memory for each covered sample,
+ *   Direct3D once per pixel (D3D11.3 16.2). The run of the first one in the sample mask writes.
  */
-void MarkFirstSample(Function &F, unsigned Sample, unsigned Coverage);
+void MarkWritingRun(Function &F, uint32_t SampleMask, ArrayRef<unsigned> Arguments);
 
 /**
  * Marks a function whose stores Metal would lose if it was converted as the shader says. SkipWritesPass removes the mark
@@ -24,8 +28,7 @@ bool MayWait(const Module &M);
 
 /**
  * Skips what a fragment function writes to device memory after a discard. Direct3D changes nothing there then (D3D11.3
- * 16.13), but Metal keeps such writes. Also what a run of another sample than the first one writes, if the function is
- * marked.
+ * 16.13), but Metal keeps such writes. Also what a run writes that Direct3D does not have, if the function is marked.
  *
  * An atomic whose result the shader uses stays, with an operand that does not change the word.
  *

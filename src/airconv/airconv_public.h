@@ -354,6 +354,7 @@ enum SM50_SHADER_DEPTH_BIAS {
 struct SM50_SHADER_PSO_PIXEL_SHADER_DATA {
   void *next;
   enum SM50_SHADER_COMPILATION_ARGUMENT_TYPE type;
+  /** the samples that the shader writes targets and UAVs for */
   uint32_t sample_mask;
   bool dual_source_blending;
   bool disable_depth_output;

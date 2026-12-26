@@ -5531,7 +5531,14 @@ public:
                                                 : Desc.SOLayout->RasterizedStream() == 0));
     if (!Desc.RasterizationEnabled)
       Desc.PixelShader = nullptr; // Even rasterization is disabled, Metal still checks if VS-PS signatures match.
-    Desc.SampleMask = IsSampleMaskUnused(Desc) ? ~0u : state_.OutputMerger.SampleMask;
+    Desc.SampleMask = HasTargets() ? state_.OutputMerger.SampleMask : ~0u;
+    /* A forced count goes with targets of one sample. The mask then only decides whether they are written, the shader
+       writes its UAVs with any (D3D11.3 3.5.6) */
+    if (!(Desc.SampleMask & 1) && state_.Rasterizer.RasterizerState &&
+        state_.Rasterizer.RasterizerState->IsSampleCountForced()) {
+      Desc.SampleMask = ~0u;
+      Desc.BlendState = no_write_blend_state;
+    }
     // The emulated stream output of a pass-through geometry shader has no
     // geometry shader; the layout keeps what the shader passes through
     Desc.GSPassthrough = GS                ? GS->reflection().GeometryShader.GSPassThrough
@@ -5600,15 +5607,18 @@ public:
         ->IsEnabled();
   }
 
-  /* The mask is for the samples of the targets, not for those of a forced sample count (D3D11.3 3.5.6) */
+  /**
+  Whether the pass has a target. The sample mask is for the samples of the
+  targets, so a pass without one does not use it (D3D11.3 3.5.6.4). WARP does
+  if the sample count is not forced.
+  */
   bool
-  IsSampleMaskUnused(const MTL_GRAPHICS_PIPELINE_DESC &Desc) {
-    for (unsigned i = 0; i < Desc.NumColorAttachments; i++) {
-      if (Desc.ColorAttachmentFormats[i] != WMTPixelFormatInvalid)
-        return false;
+  HasTargets() {
+    for (unsigned i = 0; i < state_.OutputMerger.NumRTVs; i++) {
+      if (state_.OutputMerger.RTVs[i])
+        return true;
     }
-    return !state_.OutputMerger.DSV && state_.Rasterizer.RasterizerState &&
-           state_.Rasterizer.RasterizerState->IsSampleCountForced();
+    return state_.OutputMerger.DSV != nullptr;
   }
 
   bool
@@ -6287,6 +6297,8 @@ protected:
   IMTLD3D11RasterizerState *default_rasterizer_state;
   IMTLD3D11DepthStencilState *default_depth_stencil_state;
   IMTLD3D11BlendState *default_blend_state;
+  /* Writes no target */
+  IMTLD3D11BlendState *no_write_blend_state;
 
 public:
   enum class DirtyState {
@@ -6318,12 +6330,17 @@ public:
       ext_(this) {
     pDevice->CreateRasterizerState2(&kDefaultRasterizerDesc, (ID3D11RasterizerState2 **)&default_rasterizer_state);
     pDevice->CreateBlendState1(&kDefaultBlendDesc, (ID3D11BlendState1 **)&default_blend_state);
+    D3D11_BLEND_DESC1 no_write_desc = kDefaultBlendDesc;
+    for (auto &target : no_write_desc.RenderTarget)
+      target.RenderTargetWriteMask = 0;
+    pDevice->CreateBlendState1(&no_write_desc, (ID3D11BlendState1 **)&no_write_blend_state);
     pDevice->CreateDepthStencilState(
         &kDefaultDepthStencilDesc, (ID3D11DepthStencilState **)&default_depth_stencil_state
     );
     /* we don't need the extra reference as they are always valid */
     default_rasterizer_state->Release();
     default_blend_state->Release();
+    no_write_blend_state->Release();
     default_depth_stencil_state->Release();
 
     max_object_threadgroups_ = m_parent->GetDXMTDevice().maxObjectThreadgroups();

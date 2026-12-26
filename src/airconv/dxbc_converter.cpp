@@ -420,17 +420,20 @@ llvm::Error convert_dxbc_pixel_shader(
     });
   }
 
-  std::optional<std::pair<uint32_t, uint32_t>> first_sample;
-  if (pso_data && pso_data->multisampled && !func_signature.RunsPerSample() &&
-      llvm::any_of(shader_info->uavMap, [](auto &uav) { return uav.second.written || uav.second.with_counter; })) {
+  const bool multisampled = pso_data && pso_data->multisampled, runs_per_sample = func_signature.RunsPerSample();
+  const bool marks_writing_run =
+    ((multisampled && !runs_per_sample) || pso_sample_mask != 0xffffffff) &&
+    llvm::any_of(shader_info->uavMap, [](auto &uav) { return uav.second.written || uav.second.with_counter; });
+  llvm::SmallVector<uint32_t, 2> writing_run;
+  if (marks_writing_run && multisampled) {
     // The first of the samples that pass, unless the shader reads SV_Coverage or has a centroid, for both of which
     // the samples that fail count as well (D3D11.3 16.3.2, 3.5.5)
-    if (early_tests && !func_signature.DependsOnCoverage() &&
+    if (!runs_per_sample && early_tests && !func_signature.DependsOnCoverage() &&
         !shader_info->evaluates_centroid)
       func_signature.UsePostDepthCoverage();
-    first_sample.emplace(
-      func_signature.DefineInput(air::InputSampleIndex{}), func_signature.DefineInput(air::InputInputCoverage{})
-    );
+    writing_run.push_back(func_signature.DefineInput(air::InputSampleIndex{}));
+    if (!runs_per_sample)
+      writing_run.push_back(func_signature.DefineInput(air::InputInputCoverage{}));
   }
 
   auto binding_map = rootsig ? setup_binding_rootsig(
@@ -441,8 +444,8 @@ llvm::Error convert_dxbc_pixel_shader(
 
   auto [function, function_metadata] =
     func_signature.CreateFunction(name, context, module, 0, false);
-  if (first_sample)
-    llvm::air::MarkFirstSample(*function, first_sample->first, first_sample->second);
+  if (marks_writing_run)
+    llvm::air::MarkWritingRun(*function, pso_sample_mask, writing_run);
   if (early_tests != pShaderInternal->ps_early_fragment_tests || resource_map.atomic_store_mask)
     llvm::air::MarkUnlessWaiting(*function);
 
