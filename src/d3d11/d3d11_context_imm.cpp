@@ -171,6 +171,8 @@ public:
       // default and immutable buffers have one for updates, but are not mappable
       if (GetResourceCommon(pResource)->usage_ != D3D11_USAGE_DYNAMIC && !mapping_for_update_)
         return E_INVALIDARG;
+      if (bind_flag & D3D11_BIND_CONSTANT_BUFFER)
+        GetResourceCommon(pResource)->constant_writes_.fetch_add(1, std::memory_order_relaxed);
       switch (MapType) {
       case D3D11_MAP_READ:
       case D3D11_MAP_WRITE:
@@ -629,6 +631,9 @@ public:
       End(query.ptr());
     }
 
+    // The passes of the list can be merged with later ones.
+    fragment_uses_unknown_ = true;
+
     // Before the commands of the list end them
     for (const auto &query : cmdlist->issued_stream_output_query) {
       query->expect();
@@ -698,6 +703,9 @@ public:
     D3D11_ASSERT(cmdbuf_state == CommandBufferState::Idle);
     ctx_state.cmd_queue.CommitCurrentChunk();
     ctx_state.has_dirty_op_since_last_event = false;
+    // Passes are merged within one chunk only.
+    fragment_uses_.clear();
+    fragment_uses_unknown_ = false;
     // the committed work holds what it uses: the resources released before it can go
     device->deferred_destruction->Destroy();
   };

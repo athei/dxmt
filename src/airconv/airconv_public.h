@@ -130,6 +130,21 @@ struct MTL_PIXEL_SHADER_REFLECTION {
   uint32_t HasCentroidPosition : 1;
 };
 
+/* Which elements a pixel shader accesses through a UAV, as far as that tells whether draws can meet at one */
+struct MTL_SM50_UAV_ADDRESS {
+  /* 1 + the atomic operation if all accesses are the same one, its result is not used, and its order does not matter */
+  uint32_t Operation : 8;
+  /* The accesses are at slots the invocation got from the view's counter, which the shader does not decrement. */
+  uint32_t CounterSlot : 1;
+  /* The accesses are at the texel at SV_Position.xy, or in a buffer at the Step elements from y * Row + x * Step on. Both
+     are bytes for a raw buffer. Row is multiplied by a constant if RowConstant is not 0 but 1 + (slot << 16 |
+     register << 2 | component). A Row smaller than a row of the target's pixels makes pixels share elements. */
+  uint32_t OwnPixel : 1;
+  uint32_t Step;
+  uint32_t Row;
+  uint32_t RowConstant;
+};
+
 struct MTL_SHADER_REFLECTION {
   uint32_t ConstanttBufferTableBindIndex;
   uint32_t ArgumentBufferBindIndex;
@@ -157,6 +172,8 @@ struct MTL_SHADER_REFLECTION {
   uint64_t UAVStoreMask;
   /* Those of a texture or typed buffer that the shader stores to */
   uint64_t UAVTypedStoreMask;
+  /* Of a pixel shader, for the first UAVs of UAVSlotMask */
+  struct MTL_SM50_UAV_ADDRESS UAVAddresses[8];
   uint64_t SRVSlotMaskHi;
   uint64_t SRVSlotMaskLo;
   uint32_t NumOutputElement;

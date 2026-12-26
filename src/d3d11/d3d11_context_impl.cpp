@@ -28,6 +28,7 @@
 #include "d3d11_interfaces.hpp"
 #include "d3d11_private.h"
 #include "d3d11_context_state.hpp"
+#include <bit>
 #include <unordered_map>
 #include "d3d11_device.hpp"
 #include "d3d11_pipeline.hpp"
@@ -4303,6 +4304,9 @@ public:
   UpdateUAVCounter(D3D11UnorderedAccessView *uav, uint32_t value) {
     if (!uav->hasCounter())
       return;
+    // The counter gives out slots again that earlier draws got.
+    if (auto found = fragment_uses_.find(uav->resource_.ptr()); found != fragment_uses_.end())
+      found->second.before.address.CounterSlot = found->second.now.address.CounterSlot = 0;
     EmitST([counter = uav->counter(), value](ArgumentEncodingContext &enc) {
       if (!counter.ptr())
         return;
@@ -5323,6 +5327,11 @@ public:
       pass_rectangles_ = 0;
       pass_uavs_ = false;
       pass_fragment_writes_.clear();
+      pass_id_++;
+      pass_kept_apart_ = pass_full_;
+      // Each layer of a layered target has tiles of its own.
+      pass_width_ = render_target_array > 1 ? 0 : render_target_width;
+      pass_height_ = render_target_height;
       pass_uav_only_ = uav_only;
       pass_sample_count_ = sample_count;
 
@@ -5978,6 +5987,150 @@ public:
     return pArgs && wrote(GetResourceCommon(pArgs), any);
   }
 
+  /* How the pixel shaders of draws used a resource through UAVs, and which elements */
+  struct FragmentUse {
+    /* ResourceAccess::Load, Store and Atomic */
+    int how = 0;
+    /* What is true of each of the draws */
+    MTL_SM50_UAV_ADDRESS address{};
+    uint64_t view = 0;
+    BufferSlice slice{};
+    Counter *counter = nullptr;
+    /* Where the constant of address.RowConstant is, and how many times that buffer had been written */
+    Com<D3D11ResourceCommon, false> constants{};
+    uint32_t first_constant = 0, num_constants = 0, constant_writes = 0;
+    /* The UAV overlap the draws are in, or 0 */
+    uint32_t overlap = 0;
+  };
+  struct FragmentUses {
+    /* In the passes before the one with the number pass, and in that one */
+    FragmentUse before, now;
+    uint64_t pass = 0;
+  };
+
+  /* What is true of the draws of both uses. Constants are compared within a pass only, as a copy to them ends it. */
+  static MTL_SM50_UAV_ADDRESS
+  CommonAddress(const FragmentUse &a, const FragmentUse &b, bool one_pass) {
+    auto common = a.address;
+    const auto &other = b.address;
+    if (common.Operation != other.Operation)
+      common.Operation = 0;
+    const bool same_view = a.view == b.view && a.slice.byteOffset == b.slice.byteOffset &&
+                           a.slice.byteLength == b.slice.byteLength && a.slice.firstElement == b.slice.firstElement &&
+                           a.slice.elementCount == b.slice.elementCount;
+    common.CounterSlot &= other.CounterSlot && same_view && a.counter == b.counter;
+    common.OwnPixel &= other.OwnPixel && same_view && common.Step == other.Step && common.Row == other.Row &&
+                       common.RowConstant == other.RowConstant &&
+                       (!common.RowConstant ||
+                        (one_pass && a.constants.ptr() == b.constants.ptr() && a.first_constant == b.first_constant &&
+                         a.num_constants == b.num_constants && a.constant_writes == b.constant_writes));
+    return common;
+  }
+
+  /* Whether the draws of both uses can meet at an element that one of them writes, so that their order matters */
+  static bool
+  CanMeet(const FragmentUse &a, const FragmentUse &b, bool one_pass) {
+    if (!a.how || !b.how || !((a.how | b.how) & (ResourceAccess::Store | ResourceAccess::Atomic)))
+      return false;
+    if (a.overlap && a.overlap == b.overlap)
+      return false;
+    const auto common = CommonAddress(a, b, one_pass);
+    return !(common.Operation || common.CounterSlot || common.OwnPixel);
+  }
+
+  static void
+  Add(FragmentUse &to, const FragmentUse &use, bool one_pass) {
+    if (to.how) {
+      to.address = CommonAddress(to, use, one_pass);
+      to.how |= use.how;
+      if (to.overlap != use.overlap)
+        to.overlap = 0;
+    } else {
+      to = use;
+    }
+  }
+
+  /* Calls visit with each resource that the draw's pixel shader uses through a UAV, and with how. */
+  template <typename Visit>
+  void
+  ForEachFragmentUse(Visit &&visit) {
+    auto &bindings = state_.ShaderStages[PipelineStage::Pixel];
+    if (!bindings.Shader)
+      return;
+    const auto &reflection = bindings.Shader->GetManagedShader()->reflection();
+    const auto uses = reflection.UAVLoadMask | reflection.UAVStoreMask | reflection.UAVAtomicMask;
+    if (!uses)
+      return;
+    for (const auto &[slot, entry] : state_.OutputMerger.UAVs) {
+      if (!((uses >> slot) & 1))
+        continue;
+      const auto &view = *entry.View.ptr();
+      FragmentUse use{
+          .view = view.view_id_, .slice = view.slice_, .counter = view.counter_.ptr(), .overlap = uav_overlap_
+      };
+      use.how = ((reflection.UAVLoadMask >> slot) & 1 ? ResourceAccess::Load : 0) |
+                ((reflection.UAVStoreMask >> slot) & 1 ? ResourceAccess::Store : 0) |
+                ((reflection.UAVAtomicMask >> slot) & 1 ? ResourceAccess::Atomic : 0);
+      const unsigned rank = std::popcount(reflection.UAVSlotMask & ((1ull << slot) - 1));
+      if (rank < std::size(reflection.UAVAddresses))
+        use.address = reflection.UAVAddresses[rank];
+      if (auto &address = use.address; address.OwnPixel && address.RowConstant) {
+        // Nothing here knows the constant's value, so a row can be shorter than the target's.
+        const unsigned buffer = (address.RowConstant - 1) >> 16;
+        if (bindings.ConstantBuffers.test_bound(buffer)) {
+          auto &constants = bindings.ConstantBuffers.at(buffer);
+          use.constants = constants.Buffer;
+          use.first_constant = constants.FirstConstant;
+          use.num_constants = constants.NumConstants;
+          use.constant_writes = constants.Buffer->constant_writes_.load(std::memory_order_relaxed);
+        }
+      } else if (address.Step && (uint64_t(address.Step) * pass_width_ > address.Row ||
+                                  uint64_t(address.Row) * pass_height_ > 1ull << 32)) {
+        address.OwnPixel = 0;
+      }
+      if (!pass_width_)
+        use.address.OwnPixel = 0;
+      visit(entry.View->resource_.ptr(), use);
+    }
+  }
+
+  /* Whether the draw's pixel shader can meet an earlier one of the pass at an element of a UAV that one of them writes.
+     Direct3D orders such draws. Metal finishes a tile before it starts the next one, with all the draws of the pass, so
+     only the end of the pass orders what they do in different tiles. Draws that both only count with a view's counter are
+     not told apart from those that need no order. */
+  bool
+  MeetsFragmentUse() {
+    bool meets = false;
+    if (!fragment_uses_.empty())
+      ForEachFragmentUse([&](D3D11ResourceCommon *resource, const FragmentUse &use) {
+        auto found = fragment_uses_.find(resource);
+        meets |= found != fragment_uses_.end() && found->second.pass == pass_id_ && CanMeet(found->second.now, use, true);
+      });
+    return meets;
+  }
+
+  /* Of the pass the draw is in. The encoding thread merges passes, so one whose draws can meet those of an earlier pass has
+     to stay apart from it. */
+  void
+  RecordFragmentUses() {
+    ForEachFragmentUse([&](D3D11ResourceCommon *resource, const FragmentUse &use) {
+      auto &uses = fragment_uses_[resource];
+      if (uses.pass != pass_id_) {
+        if (uses.now.how)
+          Add(uses.before, uses.now, false);
+        uses.now = {};
+        uses.pass = pass_id_;
+      }
+      const bool writes = use.how & (ResourceAccess::Store | ResourceAccess::Atomic);
+      if (!pass_kept_apart_ && (CanMeet(uses.before, use, false) || (fragment_uses_unknown_ && writes)) &&
+          ctx_state.cmd_queue.TakeOrderPass()) {
+        pass_kept_apart_ = true;
+        EmitST([](ArgumentEncodingContext &enc) { enc.currentRenderEncoder()->keep_apart = true; });
+      }
+      Add(uses.now, use, true);
+    });
+  }
+
   /* Of the pass the draw is in */
   void
   RecordFragmentWrites() {
@@ -5985,6 +6138,7 @@ public:
       return;
     const auto &reflection = state_.ShaderStages[PipelineStage::Pixel].Shader->GetManagedShader()->reflection();
     const auto stores = reflection.UAVStoreMask, atomics = reflection.UAVAtomicMask;
+    RecordFragmentUses();
     if (stores | atomics)
       for (const auto &[slot, entry] : state_.OutputMerger.UAVs)
         if (((stores | atomics) >> slot) & 1)
@@ -6000,8 +6154,12 @@ public:
       if (!state_.InputAssembler.IndexBuffer)
         return DrawCallStatus::Invalid;
     }
-    if (ReadsFragmentWrites<IndexedDraw>(pArgs))
+    if (ReadsFragmentWrites<IndexedDraw>(pArgs)) {
       InvalidateCurrentPass(true);
+    } else if (state_.OutputMerger.UAVs.any_bound() && MeetsFragmentUse() && ctx_state.cmd_queue.TakeOrderPass()) {
+      pass_full_ = true;
+      InvalidateCurrentPass(true);
+    }
     if (pass_rectangles_ + DrawRectangles() > kPassRectangles) {
       pass_full_ = true;
       InvalidateCurrentPass(true);
@@ -6308,14 +6466,23 @@ protected:
   CommandBufferState cmdbuf_state = CommandBufferState::Idle;
   CommandBufferState previous_render_pipeline_state = CommandBufferState::Idle;
   /* What the draws of the open render pass took of kPassRectangles at most, whether one of them had UAVs, and whether the
-     last pass ended for want of room */
+     next pass has to stay apart from this one: for want of room, or for the order of their draws */
   uint32_t pass_rectangles_ = 0;
   bool pass_uavs_ = false;
   bool pass_full_ = false;
   /* What the pixel shaders of the open render pass wrote through UAVs, and how: ResourceAccess::Store and Atomic */
   std::unordered_map<D3D11ResourceCommon *, int> pass_fragment_writes_;
-  /* Between BeginUAVOverlap and EndUAVOverlap the application orders what draws write itself */
-  bool uav_overlap_ = false;
+  /* What the pixel shaders of the chunk did through UAVs, and whether a command list hides some of it */
+  std::unordered_map<D3D11ResourceCommon *, FragmentUses> fragment_uses_;
+  bool fragment_uses_unknown_ = false;
+  /* The number of the last render pass, whether it stays apart from those before it, and its size in pixels. The width is
+     0 if a pixel can have more than one tile. */
+  uint64_t pass_id_ = 0;
+  bool pass_kept_apart_ = false;
+  uint32_t pass_width_ = 0, pass_height_ = 0;
+  /* Between BeginUAVOverlap and EndUAVOverlap the application orders what draws write itself. The number of the overlap,
+     or 0 outside of one, and how many there were */
+  uint32_t uav_overlap_ = 0, uav_overlaps_ = 0;
   /* The sample count of the last render pass, and whether it had no targets, so that the count is the rasterizer state's */
   uint32_t pass_sample_count_ = 1;
   bool pass_uav_only_ = false;
@@ -6579,7 +6746,8 @@ public:
 
   void STDMETHODCALLTYPE BeginUAVOverlap() final {
     std::lock_guard<typename ContextInternalState::device_mutex_t> lock(ctx_->mutex);
-    ctx_->uav_overlap_ = true;
+    if (!ctx_->uav_overlap_)
+      ctx_->uav_overlap_ = ++ctx_->uav_overlaps_;
     ctx_->EmitOP([](ArgumentEncodingContext &enc) {
       enc.setIntrapassBarrierControl(kIntrapassControlBitIgnoreUAVWaW);
     });
@@ -6587,7 +6755,7 @@ public:
 
   void STDMETHODCALLTYPE EndUAVOverlap() final {
     std::lock_guard<typename ContextInternalState::device_mutex_t> lock(ctx_->mutex);
-    ctx_->uav_overlap_ = false;
+    ctx_->uav_overlap_ = 0;
     ctx_->EmitOP([](ArgumentEncodingContext &enc) {
       enc.setIntrapassBarrierControl(0);
     });

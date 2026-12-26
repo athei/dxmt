@@ -157,6 +157,8 @@ struct D3D11ResourceCommon : ID3D11Resource {
   bool shared_unkeyed_{};
   /* the views the application has a reference to */
   std::atomic<uint32_t> held_views_{0};
+  /* How many times a context has mapped the constant buffer for writing */
+  std::atomic<uint32_t> constant_writes_{0};
   /* created with D3D11_RESOURCE_MISC_RESOURCE_CLAMP */
   bool lod_clamp_{};
   /* a context has recorded a SetResourceMinLOD above 0. It stays: a deferred

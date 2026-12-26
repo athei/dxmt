@@ -474,6 +474,14 @@ void handle_signature(
   uint32_t phase
 );
 
+/* The blocks the same invocation can run next. Each phase of a hull shader has invocations of its own. */
+std::vector<BasicBlock *> successors(const BasicBlock &bb);
+
+/* How a pixel shader that has SV_Position in the input register position addresses the data of its UAVs, by their range */
+std::map<uint32_t, MTL_SM50_UAV_ADDRESS> find_uav_addresses(
+  const std::vector<std::unique_ptr<BasicBlock>> &all_bb, ShaderInfo &info, uint32_t position
+);
+
 std::vector<std::unique_ptr<BasicBlock>> read_control_flow(
     microsoft::D3D10ShaderBinary::CShaderCodeParser &Parser, SM50ShaderInternal *sm50_shader,
     microsoft::CSignatureParser &inputParser, microsoft::CSignatureParser5 &outputParser

@@ -86,6 +86,8 @@ public:
       DeferredContextBase(pDevice, ctx_state, mutex),
       ctx_state({pDevice->GetDXMTDevice().queue(), {}}),
       context_flag(ContextFlags) {
+    // The passes of a list can be merged with those before it.
+    fragment_uses_unknown_ = true;
     device->CreateCommandList((ID3D11CommandList **)&ctx_state.current_cmdlist);
   }
 
@@ -164,6 +166,8 @@ public:
       // default and immutable buffers have one for updates, but are not mappable
       if (GetResourceCommon(pResource)->usage_ != D3D11_USAGE_DYNAMIC && !mapping_for_update_)
         return E_INVALIDARG;
+      if (bind_flag & D3D11_BIND_CONSTANT_BUFFER)
+        GetResourceCommon(pResource)->constant_writes_.fetch_add(1, std::memory_order_relaxed);
       switch (MapType) {
       case D3D11_MAP_READ:
       case D3D11_MAP_WRITE:
@@ -510,6 +514,7 @@ public:
     );
     ctx_state.current_dynamic_buffer_allocations.clear();
     ctx_state.current_dynamic_texture_allocations.clear();
+    fragment_uses_.clear();
 
     // Without a pointer to return it in, Windows drops the command list
     if (ppCommandList)

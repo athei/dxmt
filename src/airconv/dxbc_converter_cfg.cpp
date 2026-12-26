@@ -63,8 +63,7 @@ to_shader_scaler_type(microsoft::D3D10_SB_RESOURCE_RETURN_TYPE type) {
   assert(0 && "invalid D3D10_SB_RESOURCE_RETURN_TYPE");
 };
 
-/* The blocks the same invocation can run next. Each phase of a hull shader has invocations of its own. */
-static std::vector<BasicBlock *>
+std::vector<BasicBlock *>
 successors(const BasicBlock &bb) {
   return std::visit(
       patterns{

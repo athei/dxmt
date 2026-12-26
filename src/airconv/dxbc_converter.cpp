@@ -1386,6 +1386,18 @@ AIRCONV_API int SM50Initialize(
     pRefl->UAVAtomicMask = binding_uav_atomic_mask;
     pRefl->UAVStoreMask = binding_uav_store_mask;
     pRefl->UAVTypedStoreMask = binding_uav_typed_store_mask;
+    std::fill(std::begin(pRefl->UAVAddresses), std::end(pRefl->UAVAddresses), MTL_SM50_UAV_ADDRESS{});
+    if (sm50_shader->shader_type == microsoft::D3D10_SB_PIXEL_SHADER) {
+      uint32_t position = ~0u;
+      D3D11_SIGNATURE_PARAMETER const *inputs;
+      inputParser.GetParameters(&inputs);
+      for (unsigned i = 0; i < inputParser.GetNumParameters(); i++)
+        if (inputs[i].SystemValue == microsoft::D3D10_SB_NAME_POSITION)
+          position = inputs[i].Register;
+      for (auto &[range_id, address] : find_uav_addresses(sm50_shader->bbs, *shader_info, position))
+        if (size_t rank = std::popcount(binding_uav_mask & ((1ULL << range_id) - 1)); rank < std::size(pRefl->UAVAddresses))
+          pRefl->UAVAddresses[rank] = address;
+    }
     pRefl->NumConstantBuffers = sm50_shader->args_reflection_cbuffer.size();
     pRefl->NumArguments = sm50_shader->args_reflection.size();
     if (sm50_shader->shader_type == microsoft::D3D11_SB_COMPUTE_SHADER) {

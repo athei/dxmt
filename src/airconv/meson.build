@@ -9,6 +9,7 @@ airconv_src = files([
  'dxbc_converter_ts.cpp',
  'dxbc_converter_basicblock.cpp',
  'dxbc_converter_cfg.cpp',
+ 'dxbc_uav_address.cpp',
  'dxbc_instructions.cpp',
  'dxbc_signature.cpp',
  'dxil_converter.cpp',

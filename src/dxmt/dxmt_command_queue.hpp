@@ -89,6 +89,10 @@ private:
 };
 
 constexpr uint32_t kCommandChunkCount = 32;
+/* The render passes in a frame that only the order of UAV accesses in fragments asks for, at most. On an M5 Max each costs
+   up to 0.008 ms at 3840x2160 if its draws cover few tiles, and more if they cover the target. */
+constexpr uint32_t kOrderPasses = 48;
+
 
 class CommandQueue;
 
@@ -175,6 +179,9 @@ private:
   uint64_t encoder_seq = 1;
   uint64_t frame_count = 0;
   uint32_t max_latency_ = 3;
+  /* The passes that TakeOrderPass() gave out in this frame, and whether it ever refused one */
+  std::atomic_uint32_t order_passes_ = 0;
+  std::atomic_bool order_passes_refused_ = false;
 
   dxmt::thread encodeThread;
   dxmt::thread finishThread;
@@ -270,6 +277,7 @@ public:
   PresentBoundary() {
     statistics.compute(frame_count);
     frame_count++;
+    order_passes_.store(0, std::memory_order_relaxed);
     statistics.at(frame_count).reset();
     // After present N-th frame (N starts from 1), wait for (N - max_latency)-th frame to finish rendering 
     if (likely(frame_count > max_latency_)) {
@@ -288,7 +296,26 @@ public:
   void
   WaitCPUFence(uint64_t seq) {
     cpu_coherent.wait(seq);
+    // Without a present this is the closest to the end of a frame.
+    if (!frame_count)
+      order_passes_.store(0, std::memory_order_relaxed);
   };
+
+  /**
+  Whether the frame can have one more render pass that only the order of UAV accesses in fragments asks for. A program
+  whose draws all write one buffer would get a pass for each draw. Those behind the last one stay in one pass, and are
+  ordered within a tile only. All contexts share the frame's passes. Thread-safe.
+  */
+  bool
+  TakeOrderPass() {
+    if (order_passes_.load(std::memory_order_relaxed) < kOrderPasses &&
+        order_passes_.fetch_add(1, std::memory_order_relaxed) < kOrderPasses)
+      return true;
+    if (!order_passes_refused_.exchange(true, std::memory_order_relaxed))
+      WARN("More than ", kOrderPasses, " render passes in a frame for the order of UAV accesses, the other draws are "
+           "ordered within a tile only");
+    return false;
+  }
 
   std::tuple<WMT::Buffer, uint64_t>
   AllocateStagingBuffer(size_t size, size_t alignment) {
