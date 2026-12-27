@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <array>
 #include <cassert>
 #include <cstdint>
@@ -228,6 +229,11 @@ public:
     return storage_[cursor] == id;
   }
 
+  EncoderId
+  lastAccess() const {
+    return storage_[cursor];
+  }
+
   void
   clear() {
     storage_[cursor] = 0;
@@ -279,6 +285,12 @@ public:
   void accessExclusivePreRaster(EncoderId id, FenceSet &wait_fences, EncoderBarrierState &barrier_state, bool uav);
   void accessSharedFragment(EncoderId id, FenceSet &wait_fences, EncoderBarrierState &barrier_state);
   void accessExclusiveFragment(EncoderId id, FenceSet &wait_fences, EncoderBarrierState &barrier_state, bool uav);
+
+  /* The last to read or write, or 0 */
+  EncoderId
+  lastAccess() const {
+    return std::max(exclusive_, shared_.lastAccess());
+  }
 
   /* The last to write before the render encoder whose vertex stages are `vertex`, which can have written since */
   EncoderId

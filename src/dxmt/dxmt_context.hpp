@@ -435,6 +435,23 @@ struct RenderEncoderStencilAttachmentData {
   uint8_t clear_stencil;
 };
 
+/* What used the textures that resolves write to, before the resolves */
+struct ResolveDestinations {
+  /* Of the last resolve */
+  EncoderId resolve = 0;
+  /* The last to read or write one of them */
+  EncoderId last_access = 0;
+  /* The last write and the reads since, of those less than kLane before the resolve */
+  FenceSet accesses;
+
+  void
+  merge(const ResolveDestinations &other) {
+    resolve = std::max(resolve, other.resolve);
+    last_access = std::max(last_access, other.last_access);
+    accesses.merge(other.accesses);
+  }
+};
+
 /* The scissors a render pass with several viewports can take. Metal's driver keeps them in a store of 65535 and calls
    abort() in the draw that fills it (FB26113657): as many for each set as the pass has viewports, and for each tile
    dispatch one, and all of them again for the draw after it. Viewports have such a store as well. One count of both is
@@ -477,6 +494,10 @@ struct RenderEncoderData : EncoderData {
   /* The pass before had no room for more rectangles. Its last draw and this one's first can need a tile dispatch
      between them, so the two are not merged. */
   bool keep_apart = 0;
+  /* The vertex stage of the first of the passes merged into this one */
+  EncoderId first_id = 0;
+  /* Of the resolves that the pass took */
+  ResolveDestinations resolved;
   /* A resolve of an attachment follows that the pass could not take while it loaded one (canResolveInPass) */
   bool resolve_waits = 0;
   /* pre-raster memory barriers encoded so far */
@@ -515,6 +536,7 @@ struct ClearEncoderData : EncoderData {
 struct ResolveEncoderData : EncoderData {
   TextureViewRef src;
   TextureViewRef dst;
+  ResolveDestinations destination;
 };
 
 class Presenter;
@@ -679,6 +701,21 @@ public:
       }
     }
     return view;
+  }
+
+  /* The last encoder that accessed one of the view's subresources, or 0 */
+  EncoderId
+  lastAccess(Rc<Texture> const &texture, TextureViewKey view) {
+    auto allocation = texture->current();
+    if (auto buffer = allocation->aliasedBuffer.ptr())
+      return buffer->fenceTrackers[buffer->currentSuballocation()].lastAccess();
+    if (allocation->flags().test(TextureAllocationFlag::ShaderReadonly))
+      return allocation->fenceTrackers[0].lastAccess();
+    EncoderId last = 0;
+    for (unsigned slice = view.array_start; slice < view.array_end; slice++)
+      for (unsigned level = view.mip_start; level < view.mip_end; level++)
+        last = std::max(last, allocation->fenceTrackers[slice * view.mip_count + level].lastAccess());
+    return last;
   }
 
   CounterAllocation *getCounterAllocation(Rc<Counter> const &counter);
@@ -1229,6 +1266,7 @@ private:
   };
   ResolveSignatureMatchResult isResolveSignatureMatched(RenderEncoderData *former, ResolveEncoderData *latter);
   bool canResolveInPass(RenderEncoderData *render, ResolveEncoderData *resolve);
+  bool usesDestination(RenderEncoderData *render, const ResolveDestinations &destinations);
 
   std::array<VertexBufferBinding, kVertexBufferSlots> vbuf_;
   Rc<Buffer> ibuf_;

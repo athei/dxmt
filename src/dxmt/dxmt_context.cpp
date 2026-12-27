@@ -1070,8 +1070,11 @@ ArgumentEncodingContext::resolveTexture(
   encoder_info->fence_update = {encoder_info->id};
   encoder_current = encoder_info;
 
-  encoder_info->src = access(src, src_view, ResourceAccess::Read);
+  encoder_info->destination.resolve = encoder_info->id;
+  encoder_info->destination.last_access = lastAccess(dst, dst_view);
   encoder_info->dst = access(dst, dst_view, ResourceAccess::Write);
+  encoder_info->destination.accesses = encoder_info->fence_wait;
+  encoder_info->src = access(src, src_view, ResourceAccess::Read);
 
   endPass();
 };
@@ -1184,6 +1187,7 @@ ArgumentEncodingContext::startRenderPass(
   encoder_info->fence_wait_vertex = {};
   encoder_info->fence_update_vertex = {encoder_info->encoder_id_vertex};
   encoder_info->id = nextEncoderId();
+  encoder_info->first_id = encoder_info->encoder_id_vertex;
   encoder_info->fence_wait = {};
   encoder_info->fence_update = {encoder_info->id};
   encoder_info->cmd_head.type = WMTRenderCommandNop;
@@ -1942,9 +1946,13 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
       auto render = reinterpret_cast<RenderEncoderData *>(former);
       auto resolve = reinterpret_cast<ResolveEncoderData *>(latter);
       auto result = isResolveSignatureMatched(render, resolve);
+      // an encoder between them that used the destination would come after the resolve
+      if (resolve->destination.last_access > render->id || usesDestination(render, resolve->destination))
+        result.src = nullptr;
       if (result.src && !canResolveInPass(render, resolve)) {
         render->resolve_waits = true;
       } else if (result.src) {
+        render->resolved.merge(resolve->destination);
         result.src->store_action = WMTStoreActionStoreAndMultisampleResolve;
         result.src->resolve_attachment = result.dst;
         render->fence_update.merge(resolve->fence_update);
@@ -1973,7 +1981,8 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
     const uint32_t rectangles = r0->rectangles + r1->rectangles + r0->viewport_count + 1;
     if (isEncoderSignatureMatched(r0, r1) && !r1->keep_apart && rectangles <= kPassRectangles &&
         // can't merge if latter's vertex wait for former's fragment
-        !r1->fence_wait_vertex.intersectedWith(r0->fence_update)) {
+        !r1->fence_wait_vertex.intersectedWith(r0->fence_update) &&
+        !usesDestination(r0, r1->resolved)) {
       for (unsigned i = 0; i < r0->render_target_count; i++) {
         auto &a0 = r0->colors[i];
         auto &a1 = r1->colors[i];
@@ -2015,6 +2024,7 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
         r0->cmd_head.next.set(nullptr);
         r0->cmd_tail = (wmtcmd_base *)&r0->cmd_head;
       }
+      r1->first_id = r0->first_id;
       r1->rectangles = rectangles;
       r1->viewport_count = std::max(r0->viewport_count, r1->viewport_count);
       r1->keep_apart = r0->keep_apart;
@@ -2229,6 +2239,17 @@ ArgumentEncodingContext::canResolveInPass(RenderEncoderData *render, ResolveEnco
   }
   return !(render->depth.attachment && render->depth.load_action == WMTLoadActionLoad) &&
          !(render->stencil.attachment && render->stencil.load_action == WMTLoadActionLoad);
+}
+
+/* Whether the pass reads or writes what the resolves write to. A pass that ends with such a resolve has resolved some
+   tiles before it draws others, and those draws get the resolved texels. */
+bool
+ArgumentEncodingContext::usesDestination(RenderEncoderData *render, const ResolveDestinations &destinations) {
+  if (destinations.last_access < render->first_id)
+    return false;
+  // the accesses do not go back to a pass that began long before
+  return destinations.resolve - render->first_id >= kLane ||
+         destinations.accesses.intersectedWith(render->fence_update.unionOf(render->fence_update_vertex));
 }
 
 template <>
