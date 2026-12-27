@@ -1198,10 +1198,10 @@ public:
   uint32_t tess_threads_per_patch;
 
 private:
-  // Declared ahead of the command helpers below, which build their pipelines through this context
-  // in their constructors (ClearUAV reaches device_ through getComputePipeline): members start in
-  // declaration order, so declared after them it was still uninitialised memory there, and a game
-  // could die at start in newComputePipelineStateWithDescriptor on a garbage device.
+  // Declared ahead of the command helpers below, which can build their pipelines through this
+  // context in their constructors (SimpleCommandContext::getComputePipeline reads device_): members
+  // start in declaration order, so declared after them it was still uninitialised memory there, and
+  // a game could die at start in newComputePipelineStateWithDescriptor on a garbage device.
   WMT::Device device_;
 
 public:
@@ -1209,7 +1209,6 @@ public:
   EmulatedCommandContext emulated_cmd;
   ClearRTV<ArgumentEncodingContext> clear_rt_cmd;
   DepthStencilBlitContext blit_depth_stencil_cmd;
-  ClearUAV<ArgumentEncodingContext> clear_uav_cmd;
   MTLFXMVScaleContext mv_scale_cmd;
   TileBarrierContext tile_barrier_cmd;
 

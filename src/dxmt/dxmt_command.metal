@@ -52,10 +52,12 @@ using namespace dxmt;
 [[kernel]] void clear_texture_2d_uint(
     texture2d<uint, access::write> tex [[texture(0)]],
     constant uint4& value [[buffer(1)]],
-    ushort2 pos [[thread_position_in_grid]]
+    constant uint2& offset [[buffer(2)]],
+    uint2 pos [[thread_position_in_grid]]
 ) {
   uint width = tex.get_width();
   uint height = tex.get_height();
+  pos += offset;
   if(width > pos.x && height > pos.y) {
     tex.write(value, pos);
   }
@@ -64,11 +66,13 @@ using namespace dxmt;
 [[kernel]] void clear_texture_2d_array_uint(
     texture2d_array<uint, access::write> tex [[texture(0)]],
     constant uint4& value [[buffer(1)]],
-    ushort3 pos [[thread_position_in_grid]]
+    constant uint2& offset [[buffer(2)]],
+    uint3 pos [[thread_position_in_grid]]
 ) {
   uint width = tex.get_width();
   uint height = tex.get_height();
   uint array_len = tex.get_array_size();
+  pos.xy += offset;
   if(width > pos.x && height > pos.y && array_len > pos.z) {
     tex.write(value, pos.xy, pos.z);
   }
@@ -108,10 +112,12 @@ struct DXMTClearTextureBufferUInt {
 [[kernel]] void clear_texture_2d_sint(
     texture2d<int, access::write> tex [[texture(0)]],
     constant int4& value [[buffer(1)]],
-    ushort2 pos [[thread_position_in_grid]]
+    constant uint2& offset [[buffer(2)]],
+    uint2 pos [[thread_position_in_grid]]
 ) {
   uint width = tex.get_width();
   uint height = tex.get_height();
+  pos += offset;
   if(width > pos.x && height > pos.y) {
     tex.write(value, pos);
   }
@@ -120,11 +126,13 @@ struct DXMTClearTextureBufferUInt {
 [[kernel]] void clear_texture_2d_array_sint(
     texture2d_array<int, access::write> tex [[texture(0)]],
     constant int4& value [[buffer(1)]],
-    ushort3 pos [[thread_position_in_grid]]
+    constant uint2& offset [[buffer(2)]],
+    uint3 pos [[thread_position_in_grid]]
 ) {
   uint width = tex.get_width();
   uint height = tex.get_height();
   uint array_len = tex.get_array_size();
+  pos.xy += offset;
   if(width > pos.x && height > pos.y && array_len > pos.z) {
     tex.write(value, pos.xy, pos.z);
   }
@@ -198,10 +206,12 @@ struct DXMTClearTextureBufferSInt {
 [[kernel]] void clear_texture_2d_float(
     texture2d<float, access::write> tex [[texture(0)]],
     constant float4& value [[buffer(1)]],
-    ushort2 pos [[thread_position_in_grid]]
+    constant uint2& offset [[buffer(2)]],
+    uint2 pos [[thread_position_in_grid]]
 ) {
   uint width = tex.get_width();
   uint height = tex.get_height();
+  pos += offset;
   if(width > pos.x && height > pos.y) {
     tex.write(value, pos);
   }
@@ -210,11 +220,13 @@ struct DXMTClearTextureBufferSInt {
 [[kernel]] void clear_texture_2d_array_float(
     texture2d_array<float, access::write> tex [[texture(0)]],
     constant float4& value [[buffer(1)]],
-    ushort3 pos [[thread_position_in_grid]]
+    constant uint2& offset [[buffer(2)]],
+    uint3 pos [[thread_position_in_grid]]
 ) {
   uint width = tex.get_width();
   uint height = tex.get_height();
   uint array_len = tex.get_array_size();
+  pos.xy += offset;
   if(width > pos.x && height > pos.y && array_len > pos.z) {
     tex.write(value, pos.xy, pos.z);
   }

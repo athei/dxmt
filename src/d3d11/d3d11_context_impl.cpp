@@ -945,26 +945,104 @@ public:
     ClearRenderTargetView(static_cast<D3D11RenderTargetView *>(pRenderTargetView), ColorRGBA);
   }
 
-  static void
-  ClearTextureFloat(
-      ArgumentEncodingContext &enc, WMT::Texture texture, D3D11_UAV_DIMENSION dimension,
-      const std::array<float, 4> &value
+  /* Clears the view, or the rectangles of it if there are any. A texture or typed buffer stores get_bits of its format. In
+     a raw or structured buffer the rectangles count words, and each becomes `word` */
+  template <typename GetBits>
+  void
+  ClearUAV(
+      D3D11UnorderedAccessView *pUAV, uint32_t word, GetBits get_bits, const D3D11_RECT *pRects = nullptr, UINT NumRects = 0
   ) {
-    switch (dimension) {
-    default:
-      break;
-    case D3D11_UAV_DIMENSION_TEXTURE1D:
-    case D3D11_UAV_DIMENSION_TEXTURE2D:
-      enc.emulated_cmd.ClearTexture2DFloat(texture, value);
-      break;
-    case D3D11_UAV_DIMENSION_TEXTURE1DARRAY:
-    case D3D11_UAV_DIMENSION_TEXTURE2DARRAY:
-      enc.emulated_cmd.ClearTexture2DArrayFloat(texture, value);
-      break;
-    case D3D11_UAV_DIMENSION_TEXTURE3D:
-      enc.emulated_cmd.ClearTexture3DFloat(texture, value);
-      break;
+    InvalidateCurrentPass(true);
+    SwitchToComputeEncoder();
+    WritesShared(pUAV->resource_.ptr());
+    D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
+    pUAV->GetDesc(&desc);
+    const bool is_buffer = desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER;
+    const bool is_typed =
+        is_buffer && desc.Format != DXGI_FORMAT_UNKNOWN && !(desc.Buffer.Flags & D3D11_BUFFER_UAV_FLAG_RAW);
+    const auto slice = pUAV->bufferSlice();
+    const LONG width = is_typed    ? slice.elementCount
+                       : is_buffer ? slice.byteLength >> 2
+                                   : pUAV->texture()->width(pUAV->viewId());
+    const LONG height = is_buffer ? 1 : pUAV->texture()->height(pUAV->viewId());
+    const D3D11_RECT all = {0, 0, width, height};
+    for (UINT i = 0; i < std::max(NumRects, 1u); i++) {
+      const auto &given = NumRects ? pRects[i] : all;
+      const LONG left = std::max<LONG>(given.left, 0), right = std::min(given.right, width);
+      const LONG top = std::max<LONG>(given.top, 0), bottom = std::min(given.bottom, height);
+      if (left >= right || top >= bottom)
+        continue;
+      const EmulatedCommandContext::ClearRect rect = {
+          (uint32_t)left, (uint32_t)top, (uint32_t)(right - left), (uint32_t)(bottom - top)
+      };
+      if (is_typed)
+        EmitOP([=, buffer = pUAV->buffer(), viewId = pUAV->viewId()](ArgumentEncodingContext &enc) {
+          auto view_format = buffer->pixelFormat(viewId);
+          auto bits = get_bits(view_format);
+          if (bits.kind == FormatBits::Kind::Unsupported) {
+            WARN("ClearUAV: unhandled format ", view_format);
+            return;
+          }
+          auto [view, element_offset] = enc.access(buffer, viewId, ResourceAccess::Write);
+          auto first = slice.firstElement + element_offset + rect.x;
+          if (bits.kind == FormatBits::Kind::Float)
+            enc.emulated_cmd.ClearTextureBufferFloat(view.texture, first, rect.width, bits.f32);
+          else
+            enc.emulated_cmd.ClearTextureBufferUint(
+                view.texture, first, rect.width, bits.u32, bits.kind == FormatBits::Kind::Sint
+            );
+        });
+      else if (is_buffer)
+        EmitOP([=, buffer = pUAV->buffer()](ArgumentEncodingContext &enc) {
+          auto [buffer_alloc, offset] = enc.access(buffer, slice.byteOffset, slice.byteLength, ResourceAccess::Write);
+          enc.emulated_cmd.ClearBufferUint(
+              buffer_alloc->buffer(), slice.byteOffset + offset + (uint64_t(rect.x) << 2), rect.width, {word}
+          );
+        });
+      else
+        EmitOP([=, texture = pUAV->texture(), viewId = pUAV->viewId(),
+                dimension = desc.ViewDimension](ArgumentEncodingContext &enc) {
+          auto view_format = texture->pixelFormat(viewId);
+          auto bits = get_bits(view_format);
+          if (bits.kind == FormatBits::Kind::Unsupported) {
+            WARN("ClearUAV: unhandled format ", view_format);
+            return;
+          }
+          /* A view of an unsigned format would take the bits as they are, but needs a usage flag that costs the texture
+             its lossless compression. The format itself takes the value that it stores as these bits. Two kinds of
+             values keep their meaning but not their bits, which a copy shows: Metal stores the lowest value of an SNORM
+             format as the one above it, also -1, and a NaN of a float shorter than 32 bits without its payload */
+          auto unswizzled = texture->checkViewUseFormat(viewId, (WMTPixelFormat)ORIGINAL_FORMAT(view_format));
+          WMT::Texture texture_handle = enc.access(texture, unswizzled, ResourceAccess::Write).texture;
+          const bool is_float = bits.kind == FormatBits::Kind::Float, is_signed = bits.kind == FormatBits::Kind::Sint;
+          switch (dimension) {
+          default:
+            break;
+          case D3D11_UAV_DIMENSION_TEXTURE1D:
+          case D3D11_UAV_DIMENSION_TEXTURE2D:
+            if (is_float)
+              enc.emulated_cmd.ClearTexture2DFloat(texture_handle, bits.f32, rect);
+            else
+              enc.emulated_cmd.ClearTexture2DUint(texture_handle, bits.u32, is_signed, rect);
+            break;
+          case D3D11_UAV_DIMENSION_TEXTURE1DARRAY:
+          case D3D11_UAV_DIMENSION_TEXTURE2DARRAY:
+            if (is_float)
+              enc.emulated_cmd.ClearTexture2DArrayFloat(texture_handle, bits.f32, rect);
+            else
+              enc.emulated_cmd.ClearTexture2DArrayUint(texture_handle, bits.u32, is_signed, rect);
+            break;
+          case D3D11_UAV_DIMENSION_TEXTURE3D:
+            // ClearView, which has the rectangles, takes no 3D textures
+            if (is_float)
+              enc.emulated_cmd.ClearTexture3DFloat(texture_handle, bits.f32);
+            else
+              enc.emulated_cmd.ClearTexture3DUint(texture_handle, bits.u32, is_signed);
+            break;
+          }
+        });
     }
+    InvalidateCurrentPass();
   }
 
   void
@@ -981,79 +1059,10 @@ public:
   void
   STDMETHODCALLTYPE
   ClearUnorderedAccessViewUint(D3D11UnorderedAccessView *pUAV, const UINT Values[4]) {
-    InvalidateCurrentPass(true);
-    SwitchToComputeEncoder();
-    WritesShared(pUAV->resource_.ptr());
-    D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
-    pUAV->GetDesc(&desc);
-    if (desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER)
-      EmitOP([=, buffer = pUAV->buffer(), viewId = pUAV->viewId(), slice = pUAV->bufferSlice(),
-            value = std::array<uint32_t, 4>({Values[0], Values[1], Values[2], Values[3]}),
-            is_raw = desc.Buffer.Flags & D3D11_BUFFER_UAV_FLAG_RAW,
-            format = desc.Format](ArgumentEncodingContext &enc) {
-        if (is_raw) {
-          auto [buffer_alloc, offset] = enc.access(buffer, slice.byteOffset, slice.byteLength, ResourceAccess::Write);
-          enc.emulated_cmd.ClearBufferUint(buffer_alloc->buffer(), slice.byteOffset + offset, slice.byteLength >> 2, value);
-        } else {
-          if (format == DXGI_FORMAT_UNKNOWN) {
-            auto [buffer_alloc, offset] = enc.access(buffer, slice.byteOffset, slice.byteLength, ResourceAccess::Write);
-            enc.emulated_cmd.ClearBufferUint(buffer_alloc->buffer(), slice.byteOffset + offset, slice.byteLength >> 2, value);
-          } else {
-            auto view_format = buffer->pixelFormat(viewId);
-            auto bits = MTLGetFormatBits(view_format, value);
-            if (bits.kind == FormatBits::Kind::Unsupported) {
-              WARN("ClearUnorderedAccessViewUint: unhandled format ", view_format);
-              return;
-            }
-            auto [view, element_offset] = enc.access(buffer, viewId, ResourceAccess::Write);
-            auto first = slice.firstElement + element_offset;
-            if (bits.kind == FormatBits::Kind::Float)
-              enc.emulated_cmd.ClearTextureBufferFloat(view.texture, first, slice.elementCount, bits.f32);
-            else
-              enc.emulated_cmd.ClearTextureBufferUint(
-                  view.texture, first, slice.elementCount, bits.u32, bits.kind == FormatBits::Kind::Sint
-              );
-          }
-        }
-      });
-    else
-      EmitOP([=, texture = pUAV->texture(), viewId = pUAV->viewId(),
-            value = std::array<uint32_t, 4>({Values[0], Values[1], Values[2], Values[3]}),
-            dimension = desc.ViewDimension](ArgumentEncodingContext &enc) {
-        auto view_format = texture->pixelFormat(viewId);
-        auto bits = MTLGetFormatBits(view_format, value);
-        if (bits.kind == FormatBits::Kind::Unsupported) {
-          WARN("ClearUnorderedAccessViewUint: unhandled format ", view_format);
-          return;
-        }
-        /* A view of an unsigned format would take the bits as they are, but needs a usage flag that costs the texture
-           its lossless compression. The format itself takes the value that it stores as these bits. Two kinds of
-           values keep their meaning but not their bits, which a copy shows: Metal stores the lowest value of an SNORM
-           format as the one above it, also -1, and a NaN of a float shorter than 32 bits without its payload */
-        auto unswizzled = texture->checkViewUseFormat(viewId, (WMTPixelFormat)ORIGINAL_FORMAT(view_format));
-        WMT::Texture texture_handle = enc.access(texture, unswizzled, ResourceAccess::Write).texture;
-        if (bits.kind == FormatBits::Kind::Float) {
-          ClearTextureFloat(enc, texture_handle, dimension, bits.f32);
-          return;
-        }
-        const bool is_signed = bits.kind == FormatBits::Kind::Sint;
-        switch (dimension) {
-        default:
-          break;
-        case D3D11_UAV_DIMENSION_TEXTURE1D:
-        case D3D11_UAV_DIMENSION_TEXTURE2D:
-          enc.emulated_cmd.ClearTexture2DUint(texture_handle, bits.u32, is_signed);
-          break;
-        case D3D11_UAV_DIMENSION_TEXTURE1DARRAY:
-        case D3D11_UAV_DIMENSION_TEXTURE2DARRAY:
-          enc.emulated_cmd.ClearTexture2DArrayUint(texture_handle, bits.u32, is_signed);
-          break;
-        case D3D11_UAV_DIMENSION_TEXTURE3D:
-          enc.emulated_cmd.ClearTexture3DUint(texture_handle, bits.u32, is_signed);
-          break;
-        }
-      });
-    InvalidateCurrentPass();
+    ClearUAV(
+        pUAV, Values[0], [value = std::array<uint32_t, 4>({Values[0], Values[1], Values[2], Values[3]})](
+                             WMTPixelFormat format) { return MTLGetFormatBits(format, value); }
+    );
   }
 
   void
@@ -1070,35 +1079,12 @@ public:
   void
   STDMETHODCALLTYPE
   ClearUnorderedAccessViewFloat(D3D11UnorderedAccessView *pUAV, const FLOAT Values[4])  {
-    InvalidateCurrentPass(true);
-    SwitchToComputeEncoder();
-    WritesShared(pUAV->resource_.ptr());
-    D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
-    pUAV->GetDesc(&desc);
-    if (desc.ViewDimension == D3D11_UAV_DIMENSION_BUFFER)
-      EmitOP([=, buffer = pUAV->buffer(), viewId = pUAV->viewId(), slice = pUAV->bufferSlice(),
-            value = std::array<float, 4>({Values[0], Values[1], Values[2], Values[3]}),
-            is_raw = desc.Buffer.Flags & D3D11_BUFFER_UAV_FLAG_RAW,
-            format = desc.Format](ArgumentEncodingContext &enc) {
-        if (is_raw) {
-          auto [buffer_alloc, offset] = enc.access(buffer, slice.byteOffset, slice.byteLength, ResourceAccess::Write);
-          enc.emulated_cmd.ClearBufferFloat(buffer_alloc->buffer(), slice.byteOffset + offset, slice.byteLength >> 2, value);
-        } else {
-          if (format == DXGI_FORMAT_UNKNOWN) {
-            auto [buffer_alloc, offset] = enc.access(buffer, slice.byteOffset, slice.byteLength, ResourceAccess::Write);
-            enc.emulated_cmd.ClearBufferFloat(buffer_alloc->buffer(), slice.byteOffset + offset, slice.byteLength >> 2, value);
-          } else {
-            auto [view, element_offset] = enc.access(buffer, viewId, ResourceAccess::Write);
-            enc.emulated_cmd.ClearTextureBufferFloat(view.texture, slice.firstElement + element_offset, slice.elementCount, value);
-          }
+    ClearUAV(
+        pUAV, std::bit_cast<uint32_t>(Values[0]),
+        [value = std::array<float, 4>({Values[0], Values[1], Values[2], Values[3]})](WMTPixelFormat) {
+          return FormatBits{FormatBits::Kind::Float, value, {}};
         }
-      });
-    else
-      EmitOP([=, texture = pUAV->texture(), viewId = pUAV->viewId(), dimension = desc.ViewDimension,
-            value = std::array<float, 4>({Values[0], Values[1], Values[2], Values[3]})](ArgumentEncodingContext &enc) {
-        ClearTextureFloat(enc, enc.access(texture, viewId, ResourceAccess::Write).texture, dimension, value);
-      });
-    InvalidateCurrentPass();
+    );
   }
 
   void
@@ -1210,40 +1196,16 @@ public:
     }
 
     if (auto expected = com_cast<ID3D11UnorderedAccessView>(pView)) {
-      InvalidateCurrentPass(true);
       auto uav = static_cast<D3D11UnorderedAccessView *>(expected.ptr());
-      WritesShared(uav->resource_.ptr());
-      D3D11_UNORDERED_ACCESS_VIEW_DESC1 desc;
-      uav->GetDesc1(&desc);
-      if (desc.ViewDimension != D3D11_UAV_DIMENSION_BUFFER) {
-        EmitST([=, texture = uav->texture(),
-                view = uav->viewId()](ArgumentEncodingContext &enc) {
-          enc.clear_uav_cmd.begin(color, texture.ptr(), view);
-        });
-      } else if (desc.Buffer.Flags & D3D11_BUFFER_UAV_FLAG_RAW) {
-        EmitST([=, buffer = uav->buffer(),
-                view = uav->viewId()](ArgumentEncodingContext &enc) {
-          enc.clear_uav_cmd.begin(color, buffer.ptr(), view);
-        });
-      } else {
-        EmitST([=, buffer = uav->buffer()](ArgumentEncodingContext &enc) {
-          enc.clear_uav_cmd.begin(color, buffer.ptr());
-        });
-      }
-      for (unsigned i = 0; i < NumRects; i++) {
-        auto rect = pRect[i];
-        uint32_t rect_offset_x = std::max(rect.left, (LONG)0);
-        uint32_t rect_offset_y = std::max(rect.top, (LONG)0);
-        int32_t rect_width = rect.right - rect_offset_x;
-        int32_t rect_height = rect.bottom - rect_offset_y;
-        if (rect_height <= 0 || rect_width <= 0)
-          continue;
-        EmitOP([=](ArgumentEncodingContext &enc) {
-          enc.clear_uav_cmd.clear(rect_offset_x, rect_offset_y, rect_width, rect_height);
-        });
-      }
-      EmitST([](ArgumentEncodingContext &enc) { enc.clear_uav_cmd.end(); });
-      return;
+      D3D11_UNORDERED_ACCESS_VIEW_DESC desc;
+      uav->GetDesc(&desc);
+      // d3d11 spec: ClearView doesn’t support 3D textures.
+      if (desc.ViewDimension == D3D11_UAV_DIMENSION_TEXTURE3D)
+        return;
+      ClearUAV(
+          uav, std::bit_cast<uint32_t>(color[0]),
+          [color](WMTPixelFormat format) { return MTLGetColorBits(format, color); }, pRect, NumRects
+      );
     }
   }
 

@@ -2,6 +2,7 @@
 #include "dxmt_format.hpp"
 #include "util_error.hpp"
 #include "dxgi.h"
+#include <algorithm>
 #include <bit>
 #include <cassert>
 #include <cmath>
@@ -1436,6 +1437,23 @@ MTLGetFormatBits(WMTPixelFormat format, const std::array<uint32_t, 4> &value) {
     case ChannelKind::Uint:
       break;
     }
+  }
+  return result;
+}
+
+FormatBits
+MTLGetColorBits(WMTPixelFormat format, const std::array<float, 4> &color) {
+  FormatBits result = {FormatBits::Kind::Float, color, {}};
+  auto channels = GetFormatChannels(format);
+  if (!channels || (channels->kind != ChannelKind::Uint && channels->kind != ChannelKind::Sint))
+    return result;
+  const bool is_signed = channels->kind == ChannelKind::Sint;
+  result.kind = is_signed ? FormatBits::Kind::Sint : FormatBits::Kind::Uint;
+  for (unsigned i = 0; i < 4; i++) {
+    // A double holds each integer of 32 bits
+    const double max = std::ldexp(1.0, channels->bits[i] - is_signed) - 1.0;
+    const double value = std::isnan(color[i]) ? 0.0 : std::clamp<double>(color[i], is_signed ? -max - 1.0 : 0.0, max);
+    result.u32[i] = is_signed ? (uint32_t)(int32_t)value : (uint32_t)value;
   }
   return result;
 }

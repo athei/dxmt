@@ -86,18 +86,6 @@ public:
   }
 
   void
-  ClearBufferFloat(
-      WMT::Buffer buffer, uint64_t byte_offset, uint64_t elements_uint, const std::array<float, 4> &value
-  ) {
-    // just reinterpret float as uint
-    setComputePipelineState(clear_buffer_uint_pipeline, {32, 1, 1});
-    setComputeBuffer(buffer, byte_offset, 0);
-    setComputeBytes(value.data(), 16, 1);
-    setComputeBytes(&elements_uint, 4, 2);
-    dispatchThreads({elements_uint, 1, 1});
-  }
-
-  void
   ClearTextureBufferFloat(WMT::Texture texture, uint32_t offset, uint32_t size, const std::array<float, 4> &value) {
     setComputePipelineState(clear_texture_buffer_float_pipeline, {32, 1, 1});
     struct CLEAR_FLOAT_DATA {
@@ -111,36 +99,45 @@ public:
     dispatchThreads({size, 1, 1});
   }
 
+  /* Texels of each slice of a texture, or in x and width alone elements of a buffer */
+  struct ClearRect {
+    uint32_t x, y, width, height;
+  };
+
   void
-  ClearTexture2DUint(WMT::Texture texture, const std::array<uint32_t, 4> &value, bool is_signed) {
+  ClearTexture2DUint(WMT::Texture texture, const std::array<uint32_t, 4> &value, bool is_signed, const ClearRect &rect) {
     setComputePipelineState(is_signed ? clear_texture_2d_sint_pipeline : clear_texture_2d_uint_pipeline, {8, 4, 1});
     setComputeTexture(texture, 0);
     setComputeBytes(value.data(), 16, 1);
-    dispatchThreads({texture.width(), texture.height(), 1});
+    setComputeBytes(&rect, 8, 2);
+    dispatchThreads({rect.width, rect.height, 1});
   }
 
   void
-  ClearTexture2DFloat(WMT::Texture texture, const std::array<float, 4> &value) {
+  ClearTexture2DFloat(WMT::Texture texture, const std::array<float, 4> &value, const ClearRect &rect) {
     setComputePipelineState(clear_texture_2d_float_pipeline, {8, 4, 1});
     setComputeTexture(texture, 0);
     setComputeBytes(value.data(), 16, 1);
-    dispatchThreads({texture.width(), texture.height(), 1});
+    setComputeBytes(&rect, 8, 2);
+    dispatchThreads({rect.width, rect.height, 1});
   }
 
   void
-  ClearTexture2DArrayUint(WMT::Texture texture, const std::array<uint32_t, 4> &value, bool is_signed) {
+  ClearTexture2DArrayUint(WMT::Texture texture, const std::array<uint32_t, 4> &value, bool is_signed, const ClearRect &rect) {
     setComputePipelineState(is_signed ? clear_texture_2d_array_sint_pipeline : clear_texture_2d_array_uint_pipeline, {8, 4, 1});
     setComputeTexture(texture, 0);
     setComputeBytes(value.data(), 16, 1);
-    dispatchThreads({texture.width(), texture.height(), texture.arrayLength()});
+    setComputeBytes(&rect, 8, 2);
+    dispatchThreads({rect.width, rect.height, texture.arrayLength()});
   }
 
   void
-  ClearTexture2DArrayFloat(WMT::Texture texture, const std::array<float, 4> &value) {
+  ClearTexture2DArrayFloat(WMT::Texture texture, const std::array<float, 4> &value, const ClearRect &rect) {
     setComputePipelineState(clear_texture_2d_array_float_pipeline, {8, 4, 1});
     setComputeTexture(texture, 0);
     setComputeBytes(value.data(), 16, 1);
-    dispatchThreads({texture.width(), texture.height(), texture.arrayLength()});
+    setComputeBytes(&rect, 8, 2);
+    dispatchThreads({rect.width, rect.height, texture.arrayLength()});
   }
 
   void

@@ -97,6 +97,10 @@ struct FormatBits {
 
 FormatBits MTLGetFormatBits(WMTPixelFormat format, const std::array<uint32_t, 4> &value);
 
+/* What a clear with `color` stores in a format. An integer format takes the integers in its range next to the color,
+   towards 0, and 0 for a NaN (D3D11.3 5.2.3.3), another one the color, which Metal converts */
+FormatBits MTLGetColorBits(WMTPixelFormat format, const std::array<float, 4> &color);
+
 bool IsUnorm8RenderTargetFormat(WMTPixelFormat format);
 
 bool IsIntegerFormat(WMTPixelFormat format);
