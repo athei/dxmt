@@ -2182,6 +2182,9 @@ ArgumentEncodingContext::isClearDepthSignatureMatched(ClearEncoderData *clear, R
     return nullptr;
   if (render->depth.attachment != clear->attachment)
     return nullptr;
+  // its shaders can sample it, and a load action clears the tile memory only
+  if (render->dsv_readonly_flags & 1)
+    return nullptr;
   return &render->depth;
 }
 
@@ -2190,6 +2193,8 @@ ArgumentEncodingContext::isClearStencilSignatureMatched(ClearEncoderData *clear,
   if ((clear->clear_dsv & 2) == 0)
     return nullptr;
   if (render->stencil.attachment != clear->attachment)
+    return nullptr;
+  if (render->dsv_readonly_flags & 2)
     return nullptr;
   return &render->stencil;
 }
