@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <array>
+#include <bitset>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
@@ -310,6 +311,28 @@ public:
       fragment_store_before_ = std::exchange(fragment_store_, id);
   }
 
+  /* A pixel shader of the encoder read it as a shader resource */
+  void
+  sampledFragment(EncoderId id) {
+    sampled_ <<= std::min<EncoderId>(id - sampled_last_, kParityLane);
+    sampled_.set(0);
+    sampled_last_ = id;
+  }
+
+  /* Calls fn with each encoder before the render encoder `id`, whose vertex stages are `vertex`, that did so. Does nothing
+     from the second call for the same encoder on, as no earlier one can follow. */
+  template <typename Fn>
+  void
+  forEachSampledBefore(EncoderId vertex, EncoderId id, Fn &&fn) {
+    if (std::exchange(sampled_asked_, id) == id || id - sampled_last_ >= kParityLane)
+      return;
+    // the id of a fence comes back after kParityLane encoders
+    for (EncoderId age = 0; age < kParityLane - (id - sampled_last_); age++) {
+      if (sampled_.test(age) && sampled_last_ - age < vertex)
+        fn(sampled_last_ - age);
+    }
+  }
+
 private:
   /**
    * Previous shared access
@@ -325,6 +348,12 @@ private:
   EncoderId exclusive_before_{};
   EncoderId fragment_store_{};
   EncoderId fragment_store_before_{};
+  /**
+   * Bit n is the encoder sampled_last_ - n
+   */
+  std::bitset<kParityLane> sampled_;
+  EncoderId sampled_last_{};
+  EncoderId sampled_asked_{};
   uint64_t isShared               : 1 = 0;
   uint64_t isSharedPreRaster      : 1 = 0;
   uint64_t lastWriteFromPreRaster : 1 = 0;

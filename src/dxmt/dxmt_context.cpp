@@ -1973,7 +1973,8 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
     auto r1 = reinterpret_cast<RenderEncoderData *>(latter);
     auto r0 = reinterpret_cast<RenderEncoderData *>(former);
 
-    // only the end of a pass orders its fragments before those of another tile (ReadsFragmentWrites in D3D11)
+    // only the end of a pass orders its fragments before those of another tile (ReadsFragmentWrites and
+    // WritesFragmentReads in D3D11)
     if (r1->fragment_reads.intersectedWith(r0->fence_update))
       return DXMT_ENCODER_LIST_OP_SYNCHRONIZE;
 

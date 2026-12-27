@@ -30,6 +30,7 @@
 #include "d3d11_context_state.hpp"
 #include <bit>
 #include <unordered_map>
+#include <unordered_set>
 #include "d3d11_device.hpp"
 #include "d3d11_pipeline.hpp"
 #include "d3d11_query.hpp"
@@ -3901,6 +3902,13 @@ public:
       ShaderStage.ConstantBuffers.clear_dirty();
     }
 
+    if (stage == PipelineStage::Pixel && dirty_srv) {
+      for (const auto &[slot, entry] : ShaderStage.SRVs)
+        if (((slot < 64 ? reflection->SRVSlotMaskLo : reflection->SRVSlotMaskHi) >> (slot % 64)) & 1 &&
+            entry.SRV->bindFlags() & D3D11_BIND_UNORDERED_ACCESS)
+          pass_fragment_reads_.insert(entry.SRV->resource_.ptr());
+    }
+
     if (reflection->NumArguments && (dirty_sampler || dirty_srv || encode_uav)) {
       auto ArgumentTableQwords = reflection->ArgumentTableQwords;
       // of any stage: a function can have two, and then reads both tables as one of a clamped stage
@@ -5289,6 +5297,7 @@ public:
       pass_rectangles_ = 0;
       pass_uavs_ = false;
       pass_fragment_writes_.clear();
+      pass_fragment_reads_.clear();
       pass_id_++;
       pass_kept_apart_ = pass_full_;
       // Each layer of a layered target has tiles of its own.
@@ -5949,6 +5958,26 @@ public:
     return pArgs && wrote(GetResourceCommon(pArgs), any);
   }
 
+  /* Whether the draw writes through a UAV what a pixel shader of the pass read as a shader resource. The fragments of
+     the earlier draw in a later tile would come after the write, or all of them if a vertex stage writes. */
+  bool
+  WritesFragmentReads() {
+    if (pass_fragment_reads_.empty())
+      return false;
+    for (auto stage : {PipelineStage::Pixel, PipelineStage::Vertex, PipelineStage::Hull, PipelineStage::Domain,
+                       PipelineStage::Geometry}) {
+      auto &bindings = state_.ShaderStages[stage];
+      if (!bindings.Shader)
+        continue;
+      const auto &reflection = bindings.Shader->GetManagedShader()->reflection();
+      if (const auto writes = reflection.UAVStoreMask | reflection.UAVAtomicMask)
+        for (const auto &[slot, entry] : state_.OutputMerger.UAVs)
+          if ((writes >> slot) & 1 && pass_fragment_reads_.contains(entry.View->resource_.ptr()))
+            return true;
+    }
+    return false;
+  }
+
   /* How the pixel shaders of draws used a resource through UAVs, and which elements */
   struct FragmentUse {
     /* ResourceAccess::Load, Store and Atomic */
@@ -6116,7 +6145,8 @@ public:
       if (!state_.InputAssembler.IndexBuffer)
         return DrawCallStatus::Invalid;
     }
-    if (ReadsFragmentWrites<IndexedDraw>(pArgs)) {
+    if (ReadsFragmentWrites<IndexedDraw>(pArgs) ||
+        (state_.OutputMerger.UAVs.any_bound() && WritesFragmentReads())) {
       InvalidateCurrentPass(true);
     } else if (state_.OutputMerger.UAVs.any_bound() && MeetsFragmentUse() && ctx_state.cmd_queue.TakeOrderPass()) {
       pass_full_ = true;
@@ -6434,6 +6464,8 @@ protected:
   bool pass_full_ = false;
   /* What the pixel shaders of the open render pass wrote through UAVs, and how: ResourceAccess::Store and Atomic */
   std::unordered_map<D3D11ResourceCommon *, int> pass_fragment_writes_;
+  /* What they read as shader resources, of what can have a UAV */
+  std::unordered_set<D3D11ResourceCommon *> pass_fragment_reads_;
   /* What the pixel shaders of the chunk did through UAVs, and whether a command list hides some of it */
   std::unordered_map<D3D11ResourceCommon *, FragmentUses> fragment_uses_;
   bool fragment_uses_unknown_ = false;
