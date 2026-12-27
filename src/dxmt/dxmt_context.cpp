@@ -1429,17 +1429,25 @@ ArgumentEncodingContext::flushCommands(
   }
 
   if (encoder_count > 1) {
-    unsigned j, i;
-    for (j = encoder_count - 2; j != ~0u; j--) {
-      // TODO(fences): we don't actively move encoders other than clear and render
-      if (encoders[j]->type != EncoderType::Clear && encoders[j]->type != EncoderType::Render)
-        continue;
-      for (i = j + 1; i < encoder_count; i++) {
+    auto merge = [&](unsigned j) {
+      for (unsigned i = j + 1; i < encoder_count; i++) {
         if (encoders[i]->type == EncoderType::Null)
           continue;
         if (checkEncoderRelation(encoders[j], encoders[i]) == DXMT_ENCODER_LIST_OP_SYNCHRONIZE)
           break;
       }
+    };
+    unsigned j;
+    for (j = encoder_count - 2; j != ~0u; j--) {
+      // TODO(fences): we don't actively move encoders other than clear and render
+      if (encoders[j]->type != EncoderType::Clear && encoders[j]->type != EncoderType::Render)
+        continue;
+      merge(j);
+    }
+    // The clears before a pass are only now part of it, so it may load nothing any more
+    for (j = encoder_count - 2; j != ~0u; j--) {
+      if (encoders[j]->type == EncoderType::Render && static_cast<RenderEncoderData *>(encoders[j])->resolve_waits)
+        merge(j);
     }
   }
 
@@ -1934,7 +1942,9 @@ ArgumentEncodingContext::checkEncoderRelation(EncoderData *former, EncoderData *
       auto render = reinterpret_cast<RenderEncoderData *>(former);
       auto resolve = reinterpret_cast<ResolveEncoderData *>(latter);
       auto result = isResolveSignatureMatched(render, resolve);
-      if (result.src) {
+      if (result.src && !canResolveInPass(render, resolve)) {
+        render->resolve_waits = true;
+      } else if (result.src) {
         result.src->store_action = WMTStoreActionStoreAndMultisampleResolve;
         result.src->resolve_attachment = result.dst;
         render->fence_update.merge(resolve->fence_update);
@@ -2204,6 +2214,21 @@ ArgumentEncodingContext::isResolveSignatureMatched(RenderEncoderData *render, Re
     }
   }
   return ret;
+}
+
+/* A Metal pass that loads attachments of 8 samples, draws and resolves any of them now and then stores a wrong block of
+   4x4 pixels, in any of its attachments (M5 Max, macOS 27.3.1). A pass that loads nothing does not, nor do 2 and 4
+   samples, nor a pass without draws, which the resolve gets then. */
+bool
+ArgumentEncodingContext::canResolveInPass(RenderEncoderData *render, ResolveEncoderData *resolve) {
+  if (resolve->src->allocation->descriptor->sampleCount() < 8)
+    return true;
+  for (unsigned i = 0; i < render->render_target_count; i++) {
+    if (render->colors[i].attachment && render->colors[i].load_action == WMTLoadActionLoad)
+      return false;
+  }
+  return !(render->depth.attachment && render->depth.load_action == WMTLoadActionLoad) &&
+         !(render->stencil.attachment && render->stencil.load_action == WMTLoadActionLoad);
 }
 
 template <>

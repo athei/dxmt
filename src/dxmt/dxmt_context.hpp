@@ -477,6 +477,8 @@ struct RenderEncoderData : EncoderData {
   /* The pass before had no room for more rectangles. Its last draw and this one's first can need a tile dispatch
      between them, so the two are not merged. */
   bool keep_apart = 0;
+  /* A resolve of an attachment follows that the pass could not take while it loaded one (canResolveInPass) */
+  bool resolve_waits = 0;
   /* pre-raster memory barriers encoded so far */
   uint32_t pre_raster_barriers = 0;
   TileBarrierPSOKey tile_barrier_pso_key = {};
@@ -1226,6 +1228,7 @@ private:
     TextureViewRef dst{};
   };
   ResolveSignatureMatchResult isResolveSignatureMatched(RenderEncoderData *former, ResolveEncoderData *latter);
+  bool canResolveInPass(RenderEncoderData *render, ResolveEncoderData *resolve);
 
   std::array<VertexBufferBinding, kVertexBufferSlots> vbuf_;
   Rc<Buffer> ibuf_;
