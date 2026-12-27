@@ -178,22 +178,40 @@ IOHelper::InitializeInput(uint32_t with_fnarg_at, uint32_t to_reg, uint32_t mask
   return llvm::Error::success();
 };
 
-llvm::Error
-IOHelper::InitializeCentroidPosition(uint32_t with_fnarg_at, uint32_t to_reg, uint32_t mask) {
-  // Metal has the position at the center or at the run's sample. Its components are affine in screen space, also w, which
-  // is that of the clip space inverted, so a step along the derivatives leads to any other place of the pixel
-  llvm::Value *center = function->getArg(with_fnarg_at);
-  auto [is_center, sample] = air.CreateCentroidSample();
-  auto offset = air.CreateSamplePosition(air.CreateCentroidSampleCount(), sample);
+llvm::Value *
+IOHelper::MovePositionToSample(llvm::Value *center, llvm::Value *sample_count, llvm::Value *sample) {
+  // Metal has the position at the center, also in a run per sample. Its components are affine in screen space, also w,
+  // which is that of the clip space inverted, so a step along the derivatives leads to any other place of the pixel
+  auto offset = air.CreateSamplePosition(sample_count, sample);
   llvm::Value *position = center;
   for (bool y_axis : {false, true}) {
     auto step = ir.CreateVectorSplat(4, ir.CreateExtractElement(offset, uint64_t(y_axis)));
     position = ir.CreateFAdd(position, ir.CreateFMul(air.CreateDerivative(center, y_axis), step));
   }
-  position = ir.CreateSelect(is_center, center, position);
+  return position;
+}
+
+llvm::Error
+IOHelper::StorePosition(llvm::Value *position, uint32_t to_reg, uint32_t mask) {
   auto rcp_w = ir.CreateFDiv(air.getFloat(1.0f), ir.CreateExtractElement(position, uint64_t(3)));
   position = ir.CreateInsertElement(position, rcp_w, uint64_t(3));
   return StoreAtVec4ArrayMasked(io.input.ptr_float4, air.getInt(to_reg), position, mask);
+}
+
+llvm::Error
+IOHelper::InitializeCentroidPosition(uint32_t with_fnarg_at, uint32_t to_reg, uint32_t mask) {
+  llvm::Value *center = function->getArg(with_fnarg_at);
+  auto [is_center, sample] = air.CreateCentroidSample();
+  auto position = MovePositionToSample(center, air.CreateCentroidSampleCount(), sample);
+  return StorePosition(ir.CreateSelect(is_center, center, position), to_reg, mask);
+}
+
+llvm::Error
+IOHelper::InitializeSamplePosition(uint32_t with_fnarg_at, uint32_t to_reg, uint32_t mask, uint32_t sampleidx_at) {
+  auto position = MovePositionToSample(
+      function->getArg(with_fnarg_at), air.CreateGetNumSamples(), function->getArg(sampleidx_at)
+  );
+  return StorePosition(position, to_reg, mask);
 }
 
 llvm::Error

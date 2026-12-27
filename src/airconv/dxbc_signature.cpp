@@ -387,13 +387,21 @@ void handle_signature_ps(
       max_input_register = std::max(reg + 1, max_input_register);
       break;
     }
+    if (siv == D3D10_SB_NAME_POSITION && (interpolation == Interpolation::sample_perspective ||
+                                          interpolation == Interpolation::sample_no_perspective)) {
+      assigned_index = func_signature.DefineInput(InputPosition{.interpolation = Interpolation::center_no_perspective});
+      auto sampleidx_at = func_signature.DefineInput(InputSampleIndex{});
+      sm50_shader->shader_info.use_samplepos = true;
+      signature_handlers.push_back([=](SignatureContext &ctx) {
+        ctx.prologue.Add([=](IOHelper &io) -> llvm::Error {
+          return io.InitializeSamplePosition(assigned_index, reg, mask, sampleidx_at);
+        });
+      });
+      max_input_register = std::max(reg + 1, max_input_register);
+      break;
+    }
     switch (siv) {
     case D3D10_SB_NAME_POSITION:
-      // assert(
-      //   interpolation == Interpolation::center_no_perspective ||
-      //   // in case it's per-sample, FIXME: will this cause problem?
-      //   interpolation == Interpolation::sample_no_perspective
-      // );
       assigned_index = func_signature.DefineInput(
         // the only supported interpolation for [[position]]
         InputPosition{.interpolation = interpolation}

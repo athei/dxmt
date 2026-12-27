@@ -51,6 +51,11 @@ public:
   /* The position at the centroid, from the position input at the center. Inverts the w component */
   llvm::Error InitializeCentroidPosition(uint32_t FromFunctionArgumentIndex, uint32_t ToRegister, uint32_t Mask);
 
+  /* The same at the sample that the shader runs for */
+  llvm::Error InitializeSamplePosition(
+      uint32_t FromFunctionArgumentIndex, uint32_t ToRegister, uint32_t Mask, uint32_t AtSampleIndex
+  );
+
   llvm::Error InitializeInterpolatedInput(
       uint32_t FromFunctionArgumentIndex, uint32_t ToRegister, uint32_t Mask,
       air::Interpolation Interpolation, uint32_t AtSampleIndex
@@ -168,6 +173,8 @@ private:
   llvm::Value *ExtendToVec4(llvm::Value *Value);
   llvm::Value *ToDesiredTypeFromIntVec4(llvm::Value *Vec4, llvm::Type *Desired, uint32_t Mask);
   llvm::Value *GetFloat4Splat(float Value);
+  llvm::Value *MovePositionToSample(llvm::Value *Center, llvm::Value *SampleCount, llvm::Value *Sample);
+  llvm::Error StorePosition(llvm::Value *Position, uint32_t ToRegister, uint32_t Mask);
 
   llvm::air::AIRBuilder &air;
   llvm::IRBuilderBase &ir;
