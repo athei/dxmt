@@ -104,10 +104,12 @@ public:
   /* Whether any resource of this device has shared_unkeyed_ */
   std::atomic<bool> shares_unkeyed = false;
 
-  /* Whether any resource of this device has lod_clamp_ */
+  /* Whether any resource of this device has lod_clamp_, or a shader a clamp
+     of its own */
   std::atomic<bool> clamps_lod = false;
 
-  /* Whether any resource of this device has lod_clamped_ */
+  /* Whether any resource of this device has lod_clamped_, or a shader a
+     clamp of its own */
   std::atomic<bool> lod_clamped = false;
 
   /* The released resources of this device that wait for the immediate

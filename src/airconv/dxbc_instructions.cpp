@@ -621,6 +621,7 @@ Instruction readInstruction(
                          : std::optional<DstOperand>(),
     };
     shader_info.srvMap[inst.src_resource.range_id].sampled = true;
+    shader_info.has_min_lod_clamp |= inst.min_lod_clamp.has_value();
     return inst;
   };
   case microsoft::D3DWDDM1_3_SB_OPCODE_SAMPLE_B_CLAMP_FEEDBACK:
@@ -642,6 +643,7 @@ Instruction readInstruction(
                          : std::optional<DstOperand>(),
     };
     shader_info.srvMap[inst.src_resource.range_id].sampled = true;
+    shader_info.has_min_lod_clamp |= inst.min_lod_clamp.has_value();
     return inst;
   };
   case microsoft::D3DWDDM1_3_SB_OPCODE_SAMPLE_D_CLAMP_FEEDBACK:
@@ -664,6 +666,7 @@ Instruction readInstruction(
                          : std::optional<DstOperand>(),
     };
     shader_info.srvMap[inst.src_resource.range_id].sampled = true;
+    shader_info.has_min_lod_clamp |= inst.min_lod_clamp.has_value();
     return inst;
   };
   case microsoft::D3D10_SB_OPCODE_SAMPLE_L:
@@ -707,6 +710,7 @@ Instruction readInstruction(
         .level_zero = level_zero,
     };
     shader_info.srvMap[inst.src_resource.range_id].compared = true;
+    shader_info.has_min_lod_clamp |= inst.min_lod_clamp.has_value();
     return inst;
   };
   case microsoft::D3D10_1_SB_OPCODE_GATHER4:

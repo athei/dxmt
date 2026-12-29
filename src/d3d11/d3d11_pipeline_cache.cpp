@@ -256,6 +256,10 @@ class PipelineCache : public MTLD3D11PipelineCacheBase {
       SM50FreeError(err);
       return nullptr;
     }
+    if (reflection.HasMinLODClamp) {
+      device->clamps_lod.store(true, std::memory_order_relaxed);
+      device->lod_clamped.store(true, std::memory_order_relaxed);
+    }
     auto shader = std::make_unique<CachedSM50Shader>(this, sm50, sha1, reflection);
     {
       std::unique_lock<std::shared_mutex> lock(mutex_shares);

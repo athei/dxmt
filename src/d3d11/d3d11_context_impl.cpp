@@ -5419,17 +5419,20 @@ public:
   };
 
   /**
-  Whether the shader reads a texture that can have a MinLOD clamp. A deferred
-  context cannot know the clamp that the texture has when its list runs.
+  Whether the shader passes a MinLOD clamp to a sample or reads a texture that
+  can have one. A deferred context cannot know the clamp that the texture has
+  when its list runs.
   */
   template <PipelineStage Type>
   bool
-  ReadsClampedTexture() {
+  ReadsWithClamp() {
     auto &ShaderStage = state_.ShaderStages[Type];
     if (!ShaderStage.Shader)
       return false;
     const bool deferred = this->GetType() == D3D11_DEVICE_CONTEXT_DEFERRED;
     auto &reflection = ShaderStage.Shader->GetManagedShader()->reflection();
+    if (reflection.HasMinLODClamp)
+      return true;
     for (const auto &[slot, entry] : ShaderStage.SRVs) {
       if (!((slot < 64 ? reflection.SRVSlotMaskLo >> slot : reflection.SRVSlotMaskHi >> (slot - 64)) & 1))
         continue;
@@ -5452,7 +5455,7 @@ public:
     if (!device->lod_clamped.load(std::memory_order_relaxed) && this->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
       return false;
     const uint32_t stages = ((1u << uint32_t(Types)) | ...);
-    const uint32_t clamped = (clamped_stages_ & ~stages) | ((uint32_t(ReadsClampedTexture<Types>()) << uint32_t(Types)) | ...);
+    const uint32_t clamped = (clamped_stages_ & ~stages) | ((uint32_t(ReadsWithClamp<Types>()) << uint32_t(Types)) | ...);
     if (std::exchange(clamped_stages_, clamped) == clamped)
       return false;
     // the argument tables of Shader::clamped() are longer

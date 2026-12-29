@@ -613,8 +613,12 @@ Converter::DecodeSamplerLODClamps(const SamplerHandle &Sampler) {
 }
 
 llvm::Value *
-Converter::LoadSampleMinLODClamp(const TextureResourceHandle &Tex, const SamplerHandle &Sampler) {
+Converter::LoadSampleMinLODClamp(
+    const TextureResourceHandle &Tex, const SamplerHandle &Sampler, const std::optional<SrcOperand> &ShaderClamp
+) {
   auto Clamp = DecodeTextureMinLODClamp(Tex.Metadata);
+  if (ShaderClamp)
+    Clamp = air.CreateFPBinOp(llvm::air::AIRBuilder::fmax, Clamp, LoadOperand(*ShaderClamp, kMaskComponentX));
   if (!air.getOptions().minLODClamp)
     return Clamp;
   constexpr unsigned kSteps = 1.0f / SM50_SAMPLER_LOD_STEP;
@@ -1735,11 +1739,7 @@ Converter::operator()(const InstSample &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
-  if (sample.min_lod_clamp) {
-    auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
-    MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
-  }
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler, sample.min_lod_clamp);
 
   llvm::Value *Coord = nullptr;
   llvm::Value *ArrayIndex = nullptr;
@@ -1879,11 +1879,7 @@ Converter::operator()(const InstSampleBias &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
-  if (sample.min_lod_clamp) {
-    auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
-    MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
-  }
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler, sample.min_lod_clamp);
 
   llvm::Value *Coord = nullptr;
   llvm::Value *ArrayIndex = nullptr;
@@ -1953,11 +1949,7 @@ Converter::operator()(const InstSampleDerivative &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
-  if (sample.min_lod_clamp) {
-    auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
-    MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
-  }
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler, sample.min_lod_clamp);
 
   llvm::Value *Coord = nullptr;
   llvm::Value *ArrayIndex = nullptr;
@@ -2051,11 +2043,7 @@ Converter::operator()(const InstSampleCompare &sample) {
 
   auto SamplerHandle = Sampler->Handle;
 
-  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler);
-  if (sample.min_lod_clamp) {
-    auto ShaderClamp = LoadOperand(sample.min_lod_clamp.value(), kMaskComponentX);
-    MinLODClamp = air.CreateFPBinOp(AIRBuilder::fmax, MinLODClamp, ShaderClamp);
-  }
+  auto MinLODClamp = LoadSampleMinLODClamp(*Tex, *Sampler, sample.min_lod_clamp);
 
   auto Reference = LoadOperand(sample.src_reference, kMaskComponentX);
 

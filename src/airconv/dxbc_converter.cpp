@@ -1386,6 +1386,7 @@ AIRCONV_API int SM50Initialize(
     pRefl->UAVAtomicMask = binding_uav_atomic_mask;
     pRefl->UAVStoreMask = binding_uav_store_mask;
     pRefl->UAVTypedStoreMask = binding_uav_typed_store_mask;
+    pRefl->HasMinLODClamp = shader_info->has_min_lod_clamp;
     std::fill(std::begin(pRefl->UAVAddresses), std::end(pRefl->UAVAddresses), MTL_SM50_UAV_ADDRESS{});
     if (sm50_shader->shader_type == microsoft::D3D10_SB_PIXEL_SHADER) {
       uint32_t position = ~0u;

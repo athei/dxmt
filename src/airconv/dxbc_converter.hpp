@@ -118,6 +118,7 @@ public:
   bool use_msad = false;
   bool use_samplepos = false;
   bool evaluates_centroid = false;
+  bool has_min_lod_clamp = false;
   std::vector<PhaseInfo> phases;
   uint32_t pull_mode_reg_mask = 0;
 };

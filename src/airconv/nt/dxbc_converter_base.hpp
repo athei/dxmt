@@ -484,13 +484,15 @@ public:
     llvm::Value *Max;
   };
   SamplerLODClamps DecodeSamplerLODClamps(const SamplerHandle &Sampler);
-  /* The texture's clamp for a sample. Of two mips equally near, Metal's nearest mip filter takes the lower one and
-     Direct3D's the upper one (D3D11.3 7.18.10), so a clamp halfway between two gets a step more, as those of the sampler
-     have */
-  llvm::Value *LoadSampleMinLODClamp(const TextureResourceHandle &Tex, const SamplerHandle &Sampler);
+  /* The higher of the texture's clamp and the one that the shader passes to the sample. Of two mips equally near,
+     Metal's nearest mip filter takes the lower one and Direct3D's the upper one (D3D11.3 7.18.10), so a clamp halfway
+     between two gets a step more, as those of the sampler have */
+  llvm::Value *LoadSampleMinLODClamp(
+      const TextureResourceHandle &Tex, const SamplerHandle &Sampler, const std::optional<SrcOperand> &ShaderClamp = {}
+  );
   /* Whether a MinLOD clamp is above both clamps of the sampler, so that the sample reads its level alone. Metal
      applies the sampler's upper limit last, so Handle becomes the sampler without one then. Null if the shader reads
-     no texture with a clamp */
+     no texture with a clamp and passes none itself */
   llvm::Value *ReadsClampAlone(llvm::Value *Clamp, const SamplerHandle &Sampler, llvm::Value *&Handle);
   /* The bias of an implicit LOD, which brings the LOD below a clamp that the sample reads alone */
   llvm::Value *BiasBelowClamp(llvm::Value *ClampAlone, llvm::Value *Bias);

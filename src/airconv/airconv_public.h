@@ -179,6 +179,9 @@ struct MTL_SHADER_REFLECTION {
   uint32_t NumOutputElement;
   uint32_t ThreadsPerPatch;
   uint32_t ArgumentTableQwords;
+  /* Whether the shader passes a MinLOD clamp to a sample, which needs SM50_SHADER_FLAG_MINLOD_CLAMP if it can be
+     above the sampler's MaxLOD */
+  uint32_t HasMinLODClamp;
 };
 
 #if defined(__LP64__) || defined(_WIN64)
@@ -341,8 +344,9 @@ enum SM50_SHADER_METAL_VERSION {
 enum SM50_SHADER_FLAG {
   SM50_SHADER_FLAG_SAMPLE_NAN_TO_ZERO = 1 << 0,
   SM50_SHADER_FLAG_DEFUSE_FMA = 1 << 1,
-  /** the shader reads textures with a MinLOD clamp in their metadata. Without it
-      loads, gathers and explicit LODs ignore the clamp. Its argument table has
+  /** the shader reads textures with a MinLOD clamp in their metadata, or passes
+      one to a sample. Without it loads, gathers and explicit LODs ignore the
+      clamp, and the sampler's MaxLOD wins over it. Its argument table has
       two more handles for each sampler, in the order of their slots, behind
       the ArgumentTableQwords: the sampler and the cube sampler without an
       upper LOD limit */
