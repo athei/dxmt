@@ -1184,6 +1184,10 @@ public:
   void bumpVisibilityResultOffset();
   void beginVisibilityResultQuery(Rc<VisibilityResultQuery> &&query);
   void endVisibilityResultQuery(Rc<VisibilityResultQuery> &&query);
+  bool
+  hasOpenVisibilityQuery() const {
+    return active_visibility_query_count_ != 0;
+  }
   void
   pushDeferredVisibilityQueries(Rc<VisibilityResultQuery> *list) {
     deferred_visibility_query_stack_.push_back(list);

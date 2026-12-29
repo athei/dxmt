@@ -5541,7 +5541,12 @@ public:
       Desc.GSStripTopology = false;
     }
     Desc.IndexBufferFormat = GetIndexBufferFormat<IndexedDraw>();
-    Desc.SampleCount = PipelineSampleCount(Desc);
+    SetPipelineSampleCount(Desc, PipelineSampleCount(Desc, open_occlusion_queries_));
+  }
+
+  void
+  SetPipelineSampleCount(MTL_GRAPHICS_PIPELINE_DESC &Desc, uint8_t SampleCount) {
+    Desc.SampleCount = SampleCount;
     Desc.RasterSampleCount = pass_sample_count_ > Desc.SampleCount && Desc.PixelShader &&
                                      Desc.PixelShader->reflection().PixelShader.HasCentroidPosition
                                  ? pass_sample_count_
@@ -5563,8 +5568,8 @@ public:
   would lose stores then.
   */
   uint8_t
-  PipelineSampleCount(const MTL_GRAPHICS_PIPELINE_DESC &Desc) {
-    if (HasTargets() || !open_occlusion_queries_ || !Desc.PixelShader)
+  PipelineSampleCount(const MTL_GRAPHICS_PIPELINE_DESC &Desc, bool QueryIsOpen) {
+    if (HasTargets() || !QueryIsOpen || !Desc.PixelShader)
       return state_.OutputMerger.SampleCount;
     auto &reflection = Desc.PixelShader->reflection();
     const bool counts_runs =
@@ -5572,6 +5577,27 @@ public:
     if (!counts_runs || (LosesEarlyStores(pass_sample_count_) && TakesSamplesLate(Desc)))
       return state_.OutputMerger.SampleCount;
     return pass_sample_count_;
+  }
+
+  /**
+  The pipeline that a draw of a command list has instead of Desc's if the list
+  is executed inside an occlusion query, which only the encoding thread knows.
+  Null if that is the same one.
+  */
+  template <typename Pipeline>
+  Pipeline *
+  CreatePipelineInQuery(
+      MTL_GRAPHICS_PIPELINE_DESC Desc, HRESULT (MTLD3D11Device::*Create)(MTL_GRAPHICS_PIPELINE_DESC *, Pipeline **)
+  ) {
+    if (this->GetType() == D3D11_DEVICE_CONTEXT_IMMEDIATE)
+      return nullptr;
+    const auto sample_count = PipelineSampleCount(Desc, true);
+    if (sample_count == Desc.SampleCount)
+      return nullptr;
+    SetPipelineSampleCount(Desc, sample_count);
+    Pipeline *pipeline = nullptr;
+    (device->*Create)(&Desc, &pipeline);
+    return pipeline;
   }
 
   /**
@@ -5747,11 +5773,12 @@ public:
       return DrawCallStatus::Invalid;
     }
 
-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext &enc) {
+    auto in_query = CreatePipelineInQuery(pipelineDesc, &MTLD3D11Device::CreateTessellationMeshPipeline);
+    EmitST([pso = std::move(pipeline), in_query](ArgumentEncodingContext &enc) {
       auto render_encoder = enc.currentRenderEncoder();
       render_encoder->use_tessellation = 1;
       MTL_COMPILED_TESSELLATION_MESH_PIPELINE GraphicsPipeline{};
-      pso->GetPipeline(&GraphicsPipeline); // may block
+      (in_query && enc.hasOpenVisibilityQuery() ? in_query : pso)->GetPipeline(&GraphicsPipeline); // may block
       enc.tess_num_output_control_point_element = GraphicsPipeline.NumControlPointOutputElement;
       enc.tess_threads_per_patch = GraphicsPipeline.ThreadsPerPatch;
       if (!GraphicsPipeline.PipelineState)
@@ -5809,11 +5836,12 @@ public:
       state_.StreamOutput.Targets.set_dirty();
     }
     device->CreateGeometryPipeline(&pipelineDesc, &pipeline);
-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+    auto in_query = CreatePipelineInQuery(pipelineDesc, &MTLD3D11Device::CreateGeometryPipeline);
+    EmitST([pso = std::move(pipeline), in_query](ArgumentEncodingContext& enc) {
       auto render_encoder = enc.currentRenderEncoder();
       render_encoder->use_geometry = 1;
       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
-      pso->GetPipeline(&GraphicsPipeline); // may block
+      (in_query && enc.hasOpenVisibilityQuery() ? in_query : pso)->GetPipeline(&GraphicsPipeline); // may block
       enc.so_geometry_count_pso = GraphicsPipeline.StreamOutputCountState;
       if (!GraphicsPipeline.PipelineState)
         return;
@@ -5880,9 +5908,10 @@ public:
     }
 
     device->CreateGraphicsPipeline(&pipelineDesc, &pipeline);
-    EmitST([pso = std::move(pipeline)](ArgumentEncodingContext& enc) {
+    auto in_query = CreatePipelineInQuery(pipelineDesc, &MTLD3D11Device::CreateGraphicsPipeline);
+    EmitST([pso = std::move(pipeline), in_query](ArgumentEncodingContext& enc) {
       MTL_COMPILED_GRAPHICS_PIPELINE GraphicsPipeline{};
-      pso->GetPipeline(&GraphicsPipeline); // may block
+      (in_query && enc.hasOpenVisibilityQuery() ? in_query : pso)->GetPipeline(&GraphicsPipeline); // may block
       if (!GraphicsPipeline.PipelineState)
         return;
       auto &cmd = enc.encodeRenderCommand<wmtcmd_render_setpso>();
