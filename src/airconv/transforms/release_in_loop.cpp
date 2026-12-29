@@ -1,7 +1,6 @@
 #include "release_in_loop.hpp"
 #include "drop_texture_fences.hpp"
 #include "llvm/ADT/SmallPtrSet.h"
-#include "llvm/Analysis/CFG.h"
 #include "llvm/Analysis/LoopInfo.h"
 #include "llvm/Analysis/PostDominators.h"
 #include "llvm/Analysis/ValueTracking.h"
@@ -11,6 +10,7 @@
 #include "llvm/IR/IntrinsicInst.h"
 #include "llvm/IR/Module.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
+#include "llvm/Transforms/Utils/PromoteMemToReg.h"
 
 namespace llvm::air {
 
@@ -140,10 +140,13 @@ AfterRelease(BasicBlock *Exit, Value *Lock, DominatorTree &DT, PostDominatorTree
 
 /**
  * Lets the thread go on in the loop from before the instruction, as if Branch had not taken it out. No thread does: an
- * active one is in the mask, and a helper is told apart.
+ * active one is in the mask, and a helper is told apart. One that has discarded its pixel can be neither, but has Live
+ * unset. Live is null if the function discards nothing.
  */
 static void
-StayInLoop(BranchInst *Branch, BasicBlock *Exit, Instruction *After, DominatorTree &DT, LoopInfo &LI) {
+StayInLoop(
+    BranchInst *Branch, BasicBlock *Exit, Instruction *After, AllocaInst *Live, DominatorTree &DT, LoopInfo &LI
+) {
   auto *Last = After->getParent(), *Stay = Branch->getSuccessor(Branch->getSuccessor(0) == Exit);
   if (!DT.dominates(Exit, Last)) {
     SmallVector<BasicBlock *, 4> Before;
@@ -170,6 +173,8 @@ StayInLoop(BranchInst *Branch, BasicBlock *Exit, Instruction *After, DominatorTr
       Builder.CreateICmpNE(Ask("air.simd_active_threads_mask.i64", Builder.getInt64Ty()), Builder.getInt64(0));
   if (Module.getNamedMetadata("air.fragment"))
     Leaves = Builder.CreateOr(Leaves, Ask("air.simd_is_helper_thread", Builder.getInt1Ty()));
+  if (Live)
+    Leaves = Builder.CreateOr(Leaves, Builder.CreateNot(Builder.CreateLoad(Builder.getInt1Ty(), Live)));
   for (auto &Phi : Stay->phis())
     Phi.addIncoming(Phi.getIncomingValueForBlock(Branch->getParent()), Last);
   Builder.CreateCondBr(Leaves, Rest, Stay);
@@ -178,7 +183,7 @@ StayInLoop(BranchInst *Branch, BasicBlock *Exit, Instruction *After, DominatorTr
 
 /* Does so for one branch out of the loop, if it has one that needs it. */
 static bool
-KeepRelease(Function &F, const Loop &L, FunctionAnalysisManager &AM) {
+KeepRelease(Function &F, const Loop &L, AllocaInst *Live, FunctionAnalysisManager &AM) {
   SmallVector<Instruction *, 4> Attempts;
   for (auto *Block : L.blocks())
     for (auto &I : *Block)
@@ -199,7 +204,7 @@ KeepRelease(Function &F, const Loop &L, FunctionAnalysisManager &AM) {
       auto *After = AfterRelease(Exit, Attempted(*Attempt), DT, AM.getResult<PostDominatorTreeAnalysis>(F));
       if (!After || LI.getLoopFor(After->getParent()) != LI.getLoopFor(Exit))
         continue;
-      StayInLoop(Branch, Exit, After, DT, LI);
+      StayInLoop(Branch, Exit, After, Live, DT, LI);
       return true;
     }
   }
@@ -210,24 +215,33 @@ PreservedAnalyses
 ReleaseInLoopPass::run(Function &F, FunctionAnalysisManager &AM) {
   if (F.size() == 1 || !(F.getParent()->getNamedMetadata("air.kernel") || F.getParent()->getNamedMetadata("air.fragment")))
     return PreservedAnalyses::all();
+  if (AM.getResult<LoopAnalysis>(F).empty())
+    return PreservedAnalyses::all();
   SmallVector<Instruction *, 2> Discards;
   for (auto &I : instructions(F))
     if (Callee(I) == "air.discard_fragment")
       Discards.push_back(&I);
+  AllocaInst *Live = nullptr;
+  if (!Discards.empty()) {
+    IRBuilder<> Entry(&F.getEntryBlock(), F.getEntryBlock().getFirstInsertionPt());
+    Live = Entry.CreateAlloca(Entry.getInt1Ty());
+    Entry.CreateStore(Entry.getTrue(), Live);
+  }
+  for (auto *Discard : Discards)
+    new StoreInst(ConstantInt::getFalse(F.getContext()), Live, Discard);
 
-  bool Changed = false;
+  bool Changed = Live;
   auto Keep = [&] {
     auto &LI = AM.getResult<LoopAnalysis>(F);
-    return any_of(LI.getLoopsInPreorder(), [&](Loop *L) {
-      /* A thread that has discarded its pixel is not always known as a helper, and would stay in the loop. */
-      return none_of(Discards, [&](auto *Discard) {
-               return isPotentiallyReachable(Discard, L->getHeader()->getTerminator());
-             }) && KeepRelease(F, *L, AM);
-    });
+    return any_of(LI.getLoopsInPreorder(), [&](Loop *L) { return KeepRelease(F, *L, Live, AM); });
   };
   while (Keep()) {
     Changed = true;
     AM.invalidate(F, PreservedAnalyses::none());
+  }
+  if (Live) {
+    DominatorTree Tree(F);
+    PromoteMemToReg(Live, Tree);
   }
   return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
 }
