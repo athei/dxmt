@@ -3,12 +3,12 @@ name: CI Build
 on:
   push:
     branches:
-    - main
+    - macos-patched
     tags:
     - 'v*'
   pull_request:
     branches:
-    - main
+    - macos-patched
 
 permissions:
   contents: write
