@@ -33,6 +33,9 @@ InitializeAndNormalizeViewDescriptor(
   }
 
   FixDepthStencilFormat(pTexture, metal_format);
+  // Metal gives a depth format's red in green and blue too. The formats with stencil have this swizzle already
+  if (metal_format.PixelFormat == WMTPixelFormatDepth16Unorm || metal_format.PixelFormat == WMTPixelFormatDepth32Float)
+    metal_format.PixelFormat = WMTPixelFormat(WMTPixelFormatR001Swizzle | metal_format.PixelFormat);
   WMTTextureType TextureType = pTexture->textureType();
   switch (ViewDesc.ViewDimension) {
   default:
