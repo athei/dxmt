@@ -907,6 +907,26 @@ Converter::ZExtAndBitcastToFloat(llvm::Value *Value) {
 }
 
 llvm::Value *
+Converter::MissingComponent(const TextureResourceHandle &Tex, unsigned Component) {
+  if (Component != 3)
+    return air.getFloat(0.0f);
+  return ir.CreateSelect(ir.CreateIsNull(Tex.Handle), air.getFloat(0.0f), air.getFloat(1.0f));
+}
+
+void
+Converter::StoreTexel(const DstOperand &DstOp, const TextureResourceHandle &Tex, llvm::Value *Texel) {
+  const mask_t Mask = GetMask(DstOp), Used = MemoryAccessMask(Mask, Tex.Swizzle);
+  if (ReadsRedAlone(Tex) && (Used & ~kMaskComponentX)) {
+    llvm::Value *Color = llvm::ConstantAggregateZero::get(air.getFloatTy(4));
+    Color = ir.CreateInsertElement(Color, Texel, uint64_t(0));
+    if (Used & kMaskComponentW)
+      Color = ir.CreateInsertElement(Color, MissingComponent(Tex, 3), 3);
+    Texel = Color;
+  }
+  StoreOperand(DstOp, MaskSwizzle(Texel, Mask, Tex.Swizzle));
+}
+
+llvm::Value *
 Converter::MaskSwizzle(llvm::Value *Value, mask_t Mask, Swizzle Swizzle) {
   if (!isa<llvm::FixedVectorType>(Value->getType())) {
     switch (Mask) {
@@ -1571,7 +1591,7 @@ Converter::operator()(const InstLoad &load) {
     Value = Merged;
   }
 
-  StoreOperand(load.dst, MaskSwizzle(Value, GetMask(load.dst), Tex->Swizzle));
+  StoreTexel(load.dst, *Tex, Value);
 }
 void
 Converter::operator()(const InstLoadUAVTyped &load) {
@@ -1791,7 +1811,7 @@ Converter::operator()(const InstSample &sample) {
       sample_min_lod_clamp{MinLODClamp}
   );
 
-  StoreOperand(sample.dst, MaskSwizzle(Value, GetMask(sample.dst), Tex->Swizzle));
+  StoreTexel(sample.dst, *Tex, Value);
 }
 
 void
@@ -1862,7 +1882,7 @@ Converter::operator()(const InstSampleLOD &sample) {
   auto [Value, Residency] =
       air.CreateSample(Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, sample.offsets, sample_level{LOD});
 
-  StoreOperand(sample.dst, MaskSwizzle(Value, GetMask(sample.dst), Tex->Swizzle));
+  StoreTexel(sample.dst, *Tex, Value);
 }
 
 void
@@ -1932,7 +1952,7 @@ Converter::operator()(const InstSampleBias &sample) {
       sample_min_lod_clamp{MinLODClamp}
   );
 
-  StoreOperand(sample.dst, MaskSwizzle(Value, GetMask(sample.dst), Tex->Swizzle));
+  StoreTexel(sample.dst, *Tex, Value);
 }
 
 void
@@ -2026,7 +2046,7 @@ Converter::operator()(const InstSampleDerivative &sample) {
       Tex->Texture, Tex->Handle, SamplerHandle, Coord, ArrayIndex, DDX, DDY, MinLODClamp, sample.offsets
   );
 
-  StoreOperand(sample.dst, MaskSwizzle(Value, GetMask(sample.dst), Tex->Swizzle));
+  StoreTexel(sample.dst, *Tex, Value);
 }
 
 void
@@ -2099,6 +2119,10 @@ Converter::operator()(const InstGather &sample) {
   auto Tex = LoadClampedTexture(sample.src_resource, true);
   if (!Tex)
     return;
+
+  // Four texels have the same in a component that the format lacks
+  if (const auto Channel = sample.src_sampler.gather_channel; Channel && ReadsRedAlone(*Tex))
+    return StoreOperand(sample.dst, MaskSwizzle(MissingComponent(*Tex, Channel), GetMask(sample.dst)));
 
   auto Sampler = LoadSampler(sample.src_sampler);
   if (!Sampler)

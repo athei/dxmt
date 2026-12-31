@@ -397,6 +397,17 @@ public:
 
   llvm::Value *MaskSwizzle(llvm::Value *Value, mask_t Mask, Swizzle Swizzle = swizzle_identity);
 
+  /* Whether reads of the texture give its red alone. A texture that the shader compares is a depth texture in Metal */
+  bool
+  ReadsRedAlone(const TextureResourceHandle &Tex) {
+    return !air.getTexelType(Tex.Texture)->isVectorTy();
+  }
+  /* What such a texture has in green, blue (0) or alpha (1), which its formats lack (D3D11.3 19.1.3.3). A read without
+     a texture gives 0 in all components */
+  llvm::Value *MissingComponent(const TextureResourceHandle &Tex, unsigned Component);
+  /* Stores what a load or a sample read, one number or a color */
+  void StoreTexel(const DstOperand &DstOp, const TextureResourceHandle &Tex, llvm::Value *Texel);
+
   llvm::Value *
   ExtractElement(llvm::Value *MaybeVector, uint64_t Element) {
     if (llvm::isa<llvm::VectorType>(MaybeVector->getType())) {
