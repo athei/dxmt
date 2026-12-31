@@ -22,6 +22,8 @@
 #include "ftl.hpp"
 #include "d3d11_resource.hpp"
 #include "dxgi_object.hpp"
+#include "DXBCParser/d3d12tokenizedprogramformat.hpp"
+#include <algorithm>
 #include <memory>
 #include "d3d11_4.h"
 #include "util_win32_compat.h"
@@ -72,9 +74,36 @@ enum DXBCProgramType : uint32_t {
   DXBC_COMPUTE_SHADER = 5,
 };
 
+/* Whether the shader program of at most Length dwords declares the input
+   SV_InnerCoverage */
+inline bool
+DeclaresInnerCoverage(const uint32_t *Program, size_t Length) {
+  using namespace microsoft;
+  if (Length < 2)
+    return false;
+  // The version and the length in dwords come first
+  Length = std::min<size_t>(Length, Program[1]);
+  for (size_t i = 2; i + 1 < Length;) {
+    const auto opcode = DECODE_D3D10_SB_OPCODE_TYPE(Program[i]);
+    if (opcode == D3D10_SB_OPCODE_DCL_INPUT &&
+        DECODE_D3D10_SB_OPERAND_TYPE(Program[i + 1]) == D3D11_SB_OPERAND_TYPE_INNER_COVERAGE)
+      return true;
+    // Data and long declarations for class linkage have their length in the next dword
+    const bool is_long = opcode == D3D10_SB_OPCODE_CUSTOMDATA ||
+                         ((opcode == D3D11_SB_OPCODE_DCL_INTERFACE || opcode == D3D11_SB_OPCODE_DCL_FUNCTION_TABLE) &&
+                          DECODE_IS_D3D10_SB_OPCODE_EXTENDED(Program[i]));
+    const size_t size = is_long ? Program[i + 1] : DECODE_D3D10_SB_TOKENIZED_INSTRUCTION_LENGTH(Program[i]);
+    if (!size || size >= Length - i)
+      return false;
+    i += size;
+  }
+  return false;
+}
+
 /* What Windows checks before it creates a shader: a DXBC container with a
    shader program of the type asked for, of a shader model the feature level
-   has (feature level 9 needs the level_9 variant of shader model 4) */
+   has (feature level 9 needs the level_9 variant of shader model 4), without
+   inputs that the device does not have */
 inline HRESULT
 ValidateShaderBytecode(
     const void *pBytecode, SIZE_T Length, uint32_t ProgramTypeMask, D3D_FEATURE_LEVEL FeatureLevel
@@ -108,6 +137,9 @@ ValidateShaderBytecode(
   if (FeatureLevel < D3D_FEATURE_LEVEL_10_0)
     return level_9 ? S_OK : E_INVALIDARG;
   if (major > (FeatureLevel < D3D_FEATURE_LEVEL_11_0 ? 4u : 5u))
+    return E_INVALIDARG;
+  // Needs conservative rasterization of tier 3, and the device reports none
+  if (program_type == DXBC_PIXEL_SHADER && DeclaresInnerCoverage(version, dwords + Length / 4 - version))
     return E_INVALIDARG;
   return S_OK;
 }
